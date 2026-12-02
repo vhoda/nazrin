@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:mpv_audio_kit/mpv_audio_kit.dart';
 
 import '../data/history_repository.dart';
+import '../data/playback_session_store.dart';
 import '../data/server_repository.dart';
 import '../models/playback_event.dart';
 import '../models/track_item.dart';
@@ -24,11 +25,13 @@ class PlayerController extends ChangeNotifier {
     FtpRangeProxy? proxy,
     QueuePrefetchService? prefetch,
     CoverArtService? covers,
+    PlaybackSessionStore? sessions,
   })  : _servers = servers ?? ServerRepository(),
         _history = history ?? HistoryRepository(),
         _proxy = proxy ?? FtpRangeProxy(),
         _prefetch = prefetch ?? QueuePrefetchService(),
-        _covers = covers ?? CoverArtService() {
+        _covers = covers ?? CoverArtService.instance,
+        _sessions = sessions ?? PlaybackSessionStore() {
     _uriBuilder = MediaUriBuilder(_proxy);
   }
 
@@ -37,7 +40,9 @@ class PlayerController extends ChangeNotifier {
   final FtpRangeProxy _proxy;
   final QueuePrefetchService _prefetch;
   final CoverArtService _covers;
+  final PlaybackSessionStore _sessions;
   late final MediaUriBuilder _uriBuilder;
+  Timer? _sessionPersist;
 
   Player? _player;
   final List<StreamSubscription<dynamic>> _subs = [];
@@ -112,6 +117,7 @@ class PlayerController extends ChangeNotifier {
       }),
       _player!.stream.position.listen((value) {
         position = value;
+        _scheduleSessionPersist();
         notifyListeners();
       }),
       _player!.stream.duration.listen((value) {
@@ -185,22 +191,32 @@ class PlayerController extends ChangeNotifier {
   }
 
   void _onBitrate(double? value) {
-    if (value == null) return;
+    if (value == null || value <= 0) return;
     audioBitrate = value;
-    final rounded = value <= 0 ? null : (value / 8).round() * 8.0;
-    if (rounded == null) return;
+    // mpv reports bits/sec; show stable kbps.
+    final kbps = value / 1000.0;
+    final rounded = (kbps / 8).round() * 8.0;
+    if (rounded <= 0) return;
     if (_stableBitrate == null) {
       _stableBitrate = rounded;
       notifyListeners();
       return;
     }
-    if ((rounded - _stableBitrate!).abs() < 16) return;
+    if ((rounded - _stableBitrate!).abs() < 24) return;
     _bitrateSettle?.cancel();
     _bitrateSettle = Timer(const Duration(milliseconds: 900), () {
       if (_stableBitrate == rounded) return;
       _stableBitrate = rounded;
       notifyListeners();
     });
+  }
+
+  String get formatBadge {
+    final ext = extensionOf((current ?? lastPlayed)?.path ?? '');
+    if (ext.isNotEmpty) return '.$ext';
+    final fmt = fileFormat?.trim();
+    if (fmt == null || fmt.isEmpty) return '';
+    return '.${fmt.split('/').last.toLowerCase()}';
   }
 
   void _beginCoverTransition() {
@@ -268,6 +284,7 @@ class PlayerController extends ChangeNotifier {
       if (gen != _playGeneration) return;
       switchingTrack = false;
       notifyListeners();
+      unawaited(persistSession());
 
       unawaited(_fillPlaylistAround(gen));
       unawaited(_prefetchAround());
@@ -412,6 +429,48 @@ class PlayerController extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> restoreSession({bool autoplay = true}) async {
+    if (queue.isNotEmpty) return;
+    final session = await _sessions.load();
+    if (session == null || session.queue.isEmpty) return;
+    final start = session.index.clamp(0, session.queue.length - 1);
+    lastPlayed = session.queue[start];
+    notifyListeners();
+    try {
+      await playTracks(session.queue, startIndex: start);
+      final seekTo = Duration(milliseconds: session.positionMs);
+      if (seekTo > const Duration(seconds: 2)) {
+        await seek(seekTo);
+      }
+      if (!autoplay || !session.wasPlaying) {
+        await _player?.pause();
+      }
+    } catch (error) {
+      errorMessage = '$error';
+      onUserError?.call('$error');
+      notifyListeners();
+    }
+  }
+
+  void _scheduleSessionPersist() {
+    _sessionPersist?.cancel();
+    _sessionPersist = Timer(const Duration(seconds: 2), () {
+      unawaited(persistSession());
+    });
+  }
+
+  Future<void> persistSession() async {
+    if (queue.isEmpty || index < 0) return;
+    await _sessions.save(
+      PlaybackSession(
+        queue: queue,
+        index: index,
+        positionMs: position.inMilliseconds,
+        wasPlaying: playing,
+      ),
+    );
+  }
+
   String _meta(String key) {
     for (final entry in metadata.entries) {
       if (entry.key.toLowerCase() == key.toLowerCase()) {
@@ -535,6 +594,8 @@ class PlayerController extends ChangeNotifier {
   @override
   void dispose() {
     _bitrateSettle?.cancel();
+    _sessionPersist?.cancel();
+    unawaited(persistSession());
     _commitHistory();
     for (final sub in _subs) {
       unawaited(sub.cancel());

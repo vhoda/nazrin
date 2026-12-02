@@ -71,7 +71,6 @@ class _QueueTile extends StatefulWidget {
 }
 
 class _QueueTileState extends State<_QueueTile> {
-  static final _covers = CoverArtService();
   Uint8List? _bytes;
 
   @override
@@ -92,7 +91,7 @@ class _QueueTileState extends State<_QueueTile> {
 
   Future<void> _load() async {
     try {
-      final bytes = await _covers.coverForTrack(widget.track);
+      final bytes = await CoverArtService.instance.coverForTrack(widget.track);
       if (!mounted) return;
       setState(() => _bytes = bytes);
     } catch (_) {}
@@ -134,6 +133,9 @@ class _QueueTileState extends State<_QueueTile> {
         borderRadius: 10,
         fallbackColor: AppTheme.missingCover,
         usePlayerPalette: widget.active,
+        formatBadge: _bytes == null
+            ? '.${extensionOf(widget.track.path)}'
+            : null,
       ),
       trailing: widget.active
           ? (widget.playing

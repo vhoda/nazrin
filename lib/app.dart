@@ -20,13 +20,14 @@ class NazrinApp extends StatefulWidget {
   State<NazrinApp> createState() => _NazrinAppState();
 }
 
-class _NazrinAppState extends State<NazrinApp> {
+class _NazrinAppState extends State<NazrinApp> with WidgetsBindingObserver {
   final _player = PlayerController();
   final _navigatorKey = GlobalKey<NavigatorState>();
 
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _player.onUserError = (message) {
       final ctx = _navigatorKey.currentContext;
       if (ctx == null) return;
@@ -43,11 +44,21 @@ class _NazrinAppState extends State<NazrinApp> {
 
   Future<void> _bootstrapPlayer() async {
     await _player.initialize();
-    // Footer can show the last locally remembered track even before play.
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.inactive ||
+        state == AppLifecycleState.paused ||
+        state == AppLifecycleState.detached) {
+      unawaited(_player.persistSession());
+    }
   }
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    unawaited(_player.persistSession());
     _player.dispose();
     super.dispose();
   }

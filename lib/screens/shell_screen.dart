@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
@@ -25,11 +27,15 @@ class _ShellScreenState extends State<ShellScreen> {
   final _homeNavKey = GlobalKey<NavigatorState>();
   final _serversNavKey = GlobalKey<NavigatorState>();
 
-  void _maybeRestoreFooter() {
+  Future<void> _maybeRestoreSession() async {
     if (_restoredFooter) return;
     final state = context.read<AppState>();
     if (state.loading) return;
     _restoredFooter = true;
+    final player = context.read<PlayerController>();
+    await player.restoreSession(autoplay: true);
+    if (player.footerTrack != null) return;
+
     final event = state.continueListening.isNotEmpty
         ? state.continueListening.first
         : (state.recent.isNotEmpty ? state.recent.first : null);
@@ -38,18 +44,18 @@ class _ShellScreenState extends State<ShellScreen> {
           (s) => s?.id == event.serverId,
           orElse: () => null,
         );
-    context.read<PlayerController>().restoreLastPlayed(
-          TrackItem(
-            id: 'history-${event.serverId}-${event.trackPath}',
-            serverId: event.serverId,
-            protocol: server?.protocol ?? ServerProtocol.smb,
-            title: event.title,
-            path: event.trackPath,
-            artist: event.artist,
-            album: event.album,
-            share: server?.share,
-          ),
-        );
+    player.restoreLastPlayed(
+      TrackItem(
+        id: 'history-${event.serverId}-${event.trackPath}',
+        serverId: event.serverId,
+        protocol: server?.protocol ?? ServerProtocol.smb,
+        title: event.title,
+        path: event.trackPath,
+        artist: event.artist,
+        album: event.album,
+        share: server?.share,
+      ),
+    );
   }
 
   Future<bool> _onWillPop() async {
@@ -70,7 +76,9 @@ class _ShellScreenState extends State<ShellScreen> {
     final s = AppStrings.of(context);
     final state = context.watch<AppState>();
     if (!state.loading) {
-      WidgetsBinding.instance.addPostFrameCallback((_) => _maybeRestoreFooter());
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        unawaited(_maybeRestoreSession());
+      });
     }
 
     final pages = [

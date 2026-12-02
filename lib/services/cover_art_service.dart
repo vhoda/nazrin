@@ -1,5 +1,6 @@
 import 'dart:io';
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:dart_smb2/dart_smb2.dart';
 import 'package:path/path.dart' as p;
@@ -11,6 +12,7 @@ import '../models/track_item.dart';
 import 'audio_extensions.dart';
 import 'ftp_browser_service.dart';
 
+/// Shared lightweight cover cache (memory + disk, resized).
 class CoverArtService {
   CoverArtService({
     ServerRepository? servers,
@@ -18,9 +20,14 @@ class CoverArtService {
   })  : _servers = servers ?? ServerRepository(),
         _ftp = ftp ?? FtpBrowserService();
 
+  static final CoverArtService instance = CoverArtService();
+
   final ServerRepository _servers;
   final FtpBrowserService _ftp;
   final Map<String, Uint8List?> _memory = {};
+  final Map<String, Future<Uint8List?>> _inflight = {};
+  static const int _maxEdge = 512;
+  static const int _maxMemoryEntries = 48;
 
   String _key(String serverId, String folderPath) => '$serverId::$folderPath';
 
@@ -37,65 +44,121 @@ class CoverArtService {
     required String serverId,
     required String folderPath,
     String? share,
-  }) async {
+  }) {
     final key = _key(serverId, folderPath);
-    if (_memory.containsKey(key)) return _memory[key];
+    if (_memory.containsKey(key)) return Future.value(_memory[key]);
+    final pending = _inflight[key];
+    if (pending != null) return pending;
+    final future = _load(key: key, serverId: serverId, folderPath: folderPath, share: share);
+    _inflight[key] = future;
+    return future.whenComplete(() => _inflight.remove(key));
+  }
+
+  Future<Uint8List?> _load({
+    required String key,
+    required String serverId,
+    required String folderPath,
+    String? share,
+  }) async {
+    final cacheFile = await _cacheFile(key);
+    if (await cacheFile.exists() && await cacheFile.length() > 0) {
+      final cached = await cacheFile.readAsBytes();
+      _remember(key, cached);
+      return cached;
+    }
 
     final server = await _servers.getServer(serverId);
     if (server == null) {
-      _memory[key] = null;
+      _remember(key, null);
       return null;
     }
     final password = await _servers.passwordFor(serverId);
     final dir = await getTemporaryDirectory();
-    final cacheDir = Directory(p.join(dir.path, 'nazrin_covers'));
-    await cacheDir.create(recursive: true);
+    final scratch = Directory(p.join(dir.path, 'nazrin_cover_scratch'));
+    await scratch.create(recursive: true);
 
     for (final name in coverNames) {
       final remote = joinRemotePath(folderPath, name);
       final local = File(
-        p.join(
-          cacheDir.path,
-          '${serverId}_${remote.hashCode.abs()}_$name',
-        ),
+        p.join(scratch.path, '${key.hashCode.abs()}_$name'),
       );
       try {
-        if (!await local.exists() || await local.length() == 0) {
-          if (server.protocol == ServerProtocol.smb) {
-            final shareName = share ?? server.share;
-            if (shareName == null || shareName.isEmpty) continue;
-            final pool = await Smb2Pool.connect(
-              host: server.host,
-              share: shareName,
-              user: server.username.isEmpty ? null : server.username,
-              password: password,
-              workers: 1,
-            );
-            try {
-              await pool.downloadToFile(remote, local.path);
-            } finally {
-              await pool.disconnect();
-            }
-          } else {
-            await _ftp.downloadFile(
-              server: server,
-              password: password,
-              remotePath: remote.startsWith('/') ? remote : '/$remote',
-              localFile: local,
-            );
+        if (await local.exists()) {
+          await local.delete();
+        }
+        if (server.protocol == ServerProtocol.smb) {
+          final shareName = share ?? server.share;
+          if (shareName == null || shareName.isEmpty) continue;
+          final pool = await Smb2Pool.connect(
+            host: server.host,
+            share: shareName,
+            user: server.username.isEmpty ? null : server.username,
+            password: password,
+            workers: 1,
+          );
+          try {
+            await pool.downloadToFile(remote, local.path);
+          } finally {
+            await pool.disconnect();
           }
+        } else {
+          await _ftp.downloadFile(
+            server: server,
+            password: password,
+            remotePath: remote.startsWith('/') ? remote : '/$remote',
+            localFile: local,
+          );
         }
-        if (await local.exists() && await local.length() > 0) {
-          final bytes = await local.readAsBytes();
-          _memory[key] = bytes;
-          return bytes;
-        }
+        if (!await local.exists() || await local.length() == 0) continue;
+        final raw = await local.readAsBytes();
+        final slim = await _downsample(raw);
+        await cacheFile.parent.create(recursive: true);
+        await cacheFile.writeAsBytes(slim, flush: true);
+        try {
+          await local.delete();
+        } catch (_) {}
+        _remember(key, slim);
+        return slim;
       } catch (_) {
         // try next cover name
       }
     }
 
-    _memory[key] = null;
+    _remember(key, null);
     return null;
+  }
+
+  Future<File> _cacheFile(String key) async {
+    final support = await getApplicationSupportDirectory();
+    final dir = Directory(p.join(support.path, 'nazrin_covers_v1'));
+    await dir.create(recursive: true);
+    final safe = key.hashCode.abs().toString();
+    return File(p.join(dir.path, '$safe.jpg'));
+  }
+
+  Future<Uint8List> _downsample(Uint8List bytes) async {
+    try {
+      final codec = await ui.instantiateImageCodec(
+        bytes,
+        targetWidth: _maxEdge,
+      );
+      final frame = await codec.getNextFrame();
+      final image = frame.image;
+      final data = await image.toByteData(format: ui.ImageByteFormat.png);
+      image.dispose();
+      if (data == null) return bytes;
+      final out = data.buffer.asUint8List();
+      // Prefer the smaller of original vs resized PNG.
+      return out.length < bytes.length ? out : bytes;
+    } catch (_) {
+      return bytes;
+    }
+  }
+
+  void _remember(String key, Uint8List? bytes) {
+    if (_memory.length >= _maxMemoryEntries && !_memory.containsKey(key)) {
+      _memory.remove(_memory.keys.first);
+    }
+    _memory[key] = bytes;
   }
 }

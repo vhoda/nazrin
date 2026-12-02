@@ -36,7 +36,6 @@ class BrowserScreen extends StatefulWidget {
 
 class _BrowserScreenState extends State<BrowserScreen> {
   final _uuid = const Uuid();
-  static final _covers = CoverArtService();
 
   List<String> _shares = [];
   List<RemoteEntry> _entries = [];
@@ -74,7 +73,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
           share: _share!,
           path: widget.path,
         );
-        _folderCover = await _covers.coverForFolder(
+        _folderCover = await CoverArtService.instance.coverForFolder(
           serverId: widget.server.id,
           folderPath: widget.path,
           share: _share,
@@ -85,7 +84,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
           password: password,
           path: widget.path,
         );
-        _folderCover = await _covers.coverForFolder(
+        _folderCover = await CoverArtService.instance.coverForFolder(
           serverId: widget.server.id,
           folderPath: widget.path,
         );
@@ -226,6 +225,9 @@ class _BrowserScreenState extends State<BrowserScreen> {
                                         size: 44,
                                         borderRadius: 10,
                                         fallbackColor: AppTheme.missingCover,
+                                        formatBadge: _folderCover == null
+                                            ? '.${extensionOf(entry.name)}'
+                                            : null,
                                       ),
                                 onTap: () {
                                   if (entry.isDirectory) {

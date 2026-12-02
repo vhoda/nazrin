@@ -42,6 +42,8 @@ class NowPlayingScreen extends StatelessWidget {
             ? s.unknownArtist
             : player.displayArtist);
     final album = player.displayAlbum;
+    final hasCover =
+        player.coverBytes != null && player.coverBytes!.isNotEmpty;
 
     return GestureDetector(
       onVerticalDragEnd: (details) {
@@ -100,6 +102,7 @@ class NowPlayingScreen extends StatelessWidget {
                     borderRadius: 28,
                     usePlayerPalette: true,
                     fallbackColor: AppTheme.missingCover,
+                    formatBadge: hasCover ? null : player.formatBadge,
                   ),
                 ),
                 const SizedBox(height: 28),
@@ -169,6 +172,14 @@ class NowPlayingScreen extends StatelessWidget {
                             : Icons.play_arrow_rounded,
                         size: 36,
                       ),
+                    ),
+                    IconButton(
+                      iconSize: 36,
+                      onPressed: () async {
+                        await HapticFeedback.lightImpact();
+                        await player.next();
+                      },
+                      icon: const Icon(Icons.skip_next_rounded),
                     ),
                     IconButton(
                       onPressed: () async {

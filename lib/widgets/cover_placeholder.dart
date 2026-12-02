@@ -14,6 +14,7 @@ class CoverArtView extends StatelessWidget {
     this.borderRadius = 14,
     this.fallbackColor = AppTheme.missingCover,
     this.usePlayerPalette = false,
+    this.formatBadge,
   });
 
   final List<int>? bytes;
@@ -22,6 +23,8 @@ class CoverArtView extends StatelessWidget {
   final double borderRadius;
   final Color fallbackColor;
   final bool usePlayerPalette;
+  /// Extension without or with dot, e.g. `flac` / `.xm`.
+  final String? formatBadge;
 
   @override
   Widget build(BuildContext context) {
@@ -37,6 +40,9 @@ class CoverArtView extends StatelessWidget {
 
     final current = asBytes(bytes);
     final previous = asBytes(previousBytes);
+    final showBadge = current == null &&
+        (formatBadge != null && formatBadge!.trim().isNotEmpty);
+    final badge = _normalizeBadge(formatBadge);
 
     return ClipRRect(
       borderRadius: BorderRadius.circular(borderRadius),
@@ -65,28 +71,82 @@ class CoverArtView extends StatelessWidget {
                       key: const ValueKey('fallback'),
                       decoration: BoxDecoration(
                         color: previous != null
+                            ? Colors.black.withValues(alpha: 0.2)
+                            : fallbackColor,
+                        gradient: previous != null
                             ? null
-                            : (usePlayerPalette ? null : fallbackColor),
-                        gradient: previous != null || !usePlayerPalette
-                            ? null
-                            : LinearGradient(
-                                begin: Alignment.topLeft,
-                                end: Alignment.bottomRight,
-                                colors: gradientColors,
-                              ),
+                            : (usePlayerPalette
+                                ? LinearGradient(
+                                    begin: Alignment.topLeft,
+                                    end: Alignment.bottomRight,
+                                    colors: gradientColors,
+                                  )
+                                : null),
                       ),
                       child: previous != null
                           ? null
-                          : (usePlayerPalette
-                              ? Icon(
-                                  Icons.music_note_rounded,
-                                  color: Colors.white70,
-                                  size: size * 0.42,
-                                )
-                              : null),
+                          : Icon(
+                              Icons.music_note_rounded,
+                              color: usePlayerPalette
+                                  ? Colors.white70
+                                  : Colors.white38,
+                              size: size * 0.36,
+                            ),
                     ),
             ),
+            if (showBadge && badge.isNotEmpty)
+              Positioned(
+                right: size * 0.06,
+                bottom: size * 0.06,
+                child: _FormatPill(label: badge, compact: size < 72),
+              ),
           ],
+        ),
+      ),
+    );
+  }
+
+  static String _normalizeBadge(String? raw) {
+    if (raw == null) return '';
+    var value = raw.trim().toLowerCase();
+    if (value.isEmpty || value == '.') return '';
+    if (!value.startsWith('.')) value = '.$value';
+    if (value.length > 8 && value.contains('/')) {
+      value = '.${value.split('/').last}';
+    }
+    if (value == '.' || value.length < 3) return '';
+    return value;
+  }
+}
+
+class _FormatPill extends StatelessWidget {
+  const _FormatPill({required this.label, required this.compact});
+
+  final String label;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: EdgeInsets.symmetric(
+        horizontal: compact ? 6 : 8,
+        vertical: compact ? 3 : 4,
+      ),
+      decoration: BoxDecoration(
+        color: Colors.black.withValues(alpha: 0.72),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(
+          color: AppTheme.playerPrimarySoft.withValues(alpha: 0.55),
+        ),
+      ),
+      child: Text(
+        label,
+        style: TextStyle(
+          color: AppTheme.playerPrimarySoft,
+          fontSize: compact ? 10 : 12,
+          fontWeight: FontWeight.w700,
+          letterSpacing: 0.3,
+          height: 1,
         ),
       ),
     );

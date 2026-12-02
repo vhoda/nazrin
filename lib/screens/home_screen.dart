@@ -279,7 +279,6 @@ class _ContinueCard extends StatefulWidget {
 }
 
 class _ContinueCardState extends State<_ContinueCard> {
-  static final _covers = CoverArtService();
   Uint8List? _bytes;
   bool _loaded = false;
 
@@ -307,7 +306,7 @@ class _ContinueCardState extends State<_ContinueCard> {
           orElse: () => null,
         );
     try {
-      final bytes = await _covers.coverForFolder(
+      final bytes = await CoverArtService.instance.coverForFolder(
         serverId: widget.event.serverId,
         folderPath: parentRemotePath(widget.event.trackPath),
         share: server?.share,
@@ -344,6 +343,9 @@ class _ContinueCardState extends State<_ContinueCard> {
             borderRadius: 14,
             fallbackColor: AppTheme.missingCover,
             usePlayerPalette: false,
+            formatBadge: _loaded && _bytes == null
+                ? '.${extensionOf(widget.event.trackPath)}'
+                : null,
           ),
           const Spacer(),
           Text(

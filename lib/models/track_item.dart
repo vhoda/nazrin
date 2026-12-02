@@ -50,4 +50,35 @@ class TrackItem {
       durationMs: durationMs ?? this.durationMs,
     );
   }
+
+  Map<String, Object?> toJson() => {
+        'id': id,
+        'serverId': serverId,
+        'protocol': protocol.name,
+        'title': title,
+        'path': path,
+        'artist': artist,
+        'album': album,
+        'share': share,
+        'folderCoverPath': folderCoverPath,
+        'durationMs': durationMs,
+      };
+
+  factory TrackItem.fromJson(Map<String, Object?> json) {
+    return TrackItem(
+      id: json['id'] as String? ?? '',
+      serverId: json['serverId'] as String? ?? '',
+      protocol: ServerProtocol.values.firstWhere(
+        (p) => p.name == json['protocol'],
+        orElse: () => ServerProtocol.smb,
+      ),
+      title: json['title'] as String? ?? '',
+      path: json['path'] as String? ?? '',
+      artist: json['artist'] as String?,
+      album: json['album'] as String?,
+      share: json['share'] as String?,
+      folderCoverPath: json['folderCoverPath'] as String?,
+      durationMs: json['durationMs'] as int?,
+    );
+  }
 }
