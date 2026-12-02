@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
@@ -5,8 +7,11 @@ import 'package:provider/provider.dart';
 import '../l10n/app_strings.dart';
 import '../models/playback_event.dart';
 import '../models/server_config.dart';
+import '../services/audio_extensions.dart';
+import '../services/cover_art_service.dart';
 import '../state/app_state.dart';
 import '../theme/app_theme.dart';
+import '../widgets/cover_placeholder.dart';
 import '../widgets/inset_group.dart';
 import '../widgets/large_title.dart';
 import 'browser_screen.dart';
@@ -259,7 +264,7 @@ class _SectionHeader extends StatelessWidget {
   }
 }
 
-class _ContinueCard extends StatelessWidget {
+class _ContinueCard extends StatefulWidget {
   const _ContinueCard({
     required this.event,
     required this.unknownArtist,
@@ -269,27 +274,79 @@ class _ContinueCard extends StatelessWidget {
   final String unknownArtist;
 
   @override
+  State<_ContinueCard> createState() => _ContinueCardState();
+}
+
+class _ContinueCardState extends State<_ContinueCard> {
+  static final _covers = CoverArtService();
+  Uint8List? _bytes;
+  bool _loaded = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void didUpdateWidget(covariant _ContinueCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.event.trackPath != widget.event.trackPath ||
+        oldWidget.event.serverId != widget.event.serverId) {
+      _loaded = false;
+      _bytes = null;
+      _load();
+    }
+  }
+
+  Future<void> _load() async {
+    final state = context.read<AppState>();
+    final server = state.servers.cast<ServerConfig?>().firstWhere(
+          (s) => s?.id == widget.event.serverId,
+          orElse: () => null,
+        );
+    try {
+      final bytes = await _covers.coverForFolder(
+        serverId: widget.event.serverId,
+        folderPath: parentRemotePath(widget.event.trackPath),
+        share: server?.share,
+      );
+      if (!mounted) return;
+      setState(() {
+        _bytes = bytes;
+        _loaded = true;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _bytes = null;
+        _loaded = true;
+      });
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
     return Container(
       width: 160,
-      padding: const EdgeInsets.all(14),
+      padding: const EdgeInsets.all(12),
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(22),
-        gradient: LinearGradient(
-          colors: [
-            scheme.primary.withValues(alpha: 0.35),
-            scheme.tertiary.withValues(alpha: 0.28),
-          ],
-        ),
+        color: AppTheme.missingCover,
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const Icon(Icons.album_rounded, color: AppTheme.nowPlayingAmber),
+          CoverArtView(
+            bytes: _bytes,
+            size: 72,
+            borderRadius: 14,
+            fallbackColor: AppTheme.missingCover,
+            usePlayerPalette: false,
+          ),
           const Spacer(),
           Text(
-            event.title,
+            widget.event.title,
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
             style: Theme.of(context).textTheme.titleSmall?.copyWith(
@@ -297,10 +354,14 @@ class _ContinueCard extends StatelessWidget {
                 ),
           ),
           Text(
-            event.artist ?? unknownArtist,
+            widget.event.artist ?? widget.unknownArtist,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: Theme.of(context).textTheme.bodySmall,
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: _loaded && _bytes == null
+                      ? Theme.of(context).colorScheme.onSurfaceVariant
+                      : null,
+                ),
           ),
         ],
       ),

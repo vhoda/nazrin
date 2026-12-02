@@ -6,8 +6,8 @@ import 'package:provider/provider.dart';
 import '../l10n/app_strings.dart';
 import '../services/player_controller.dart';
 import '../theme/app_theme.dart';
-import '../widgets/animated_metadata.dart';
 import '../widgets/cover_placeholder.dart';
+import '../widgets/odometer_text.dart';
 import 'queue_screen.dart';
 
 class NowPlayingScreen extends StatelessWidget {
@@ -44,7 +44,7 @@ class NowPlayingScreen extends StatelessWidget {
         }
       },
       child: Scaffold(
-        backgroundColor: const Color(0xFF100E16),
+        backgroundColor: const Color(0xFF141118),
         appBar: AppBar(
           backgroundColor: Colors.transparent,
           leading: IconButton(
@@ -73,12 +73,15 @@ class NowPlayingScreen extends StatelessWidget {
                   tag: 'nazrin-cover',
                   child: CoverArtView(
                     bytes: player.coverBytes,
+                    previousBytes: player.previousCoverBytes,
                     size: MediaQuery.sizeOf(context).width - 72,
                     borderRadius: 28,
+                    usePlayerPalette: true,
+                    fallbackColor: AppTheme.missingCover,
                   ),
                 ),
                 const SizedBox(height: 28),
-                AnimatedMetadataText(
+                OdometerText(
                   text: player.displayTitle.isEmpty
                       ? s.nothingPlaying
                       : player.displayTitle,
@@ -87,7 +90,7 @@ class NowPlayingScreen extends StatelessWidget {
                       ),
                 ),
                 const SizedBox(height: 8),
-                AnimatedMetadataText(
+                OdometerText(
                   text: artist,
                   style: Theme.of(context).textTheme.titleMedium?.copyWith(
                         color: scheme.onSurfaceVariant,
@@ -95,28 +98,46 @@ class NowPlayingScreen extends StatelessWidget {
                       ),
                 ),
                 const SizedBox(height: 4),
-                AnimatedMetadataText(
+                OdometerText(
                   text: album,
+                  maxLines: 1,
                   style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                         color: scheme.onSurfaceVariant,
                       ),
                 ),
                 if (player.displayDetails.isNotEmpty) ...[
                   const SizedBox(height: 10),
-                  AnimatedMetadataText(
-                    text: player.displayDetails,
-                    maxLines: 2,
+                  Text(
+                    player.displayDetails,
+                    textAlign: TextAlign.center,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
                     style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                          color: AppTheme.nowPlayingAmber.withValues(alpha: 0.9),
+                          color: AppTheme.playerPrimarySoft,
                           letterSpacing: 0.2,
+                        ),
+                  ),
+                ],
+                if (player.displayFileName.isNotEmpty) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    player.displayFileName,
+                    textAlign: TextAlign.center,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                          color: scheme.onSurfaceVariant.withValues(alpha: 0.7),
                         ),
                   ),
                 ],
                 const SizedBox(height: 18),
                 SliderTheme(
                   data: SliderTheme.of(context).copyWith(
-                    activeTrackColor: AppTheme.nowPlayingAmber,
-                    thumbColor: AppTheme.nowPlayingAmber,
+                    activeTrackColor: AppTheme.playerPrimary,
+                    inactiveTrackColor:
+                        AppTheme.playerPrimary.withValues(alpha: 0.22),
+                    thumbColor: AppTheme.playerPrimarySoft,
+                    overlayColor: AppTheme.playerPrimary.withValues(alpha: 0.16),
                   ),
                   child: Slider(
                     value: value,
@@ -145,7 +166,7 @@ class NowPlayingScreen extends StatelessWidget {
                       icon: Icon(
                         Icons.shuffle_rounded,
                         color: player.shuffle
-                            ? AppTheme.nowPlayingAmber
+                            ? AppTheme.playerPrimarySoft
                             : scheme.onSurface,
                       ),
                     ),
@@ -161,8 +182,8 @@ class NowPlayingScreen extends StatelessWidget {
                       style: FilledButton.styleFrom(
                         shape: const CircleBorder(),
                         padding: const EdgeInsets.all(18),
-                        backgroundColor: AppTheme.nowPlayingAmber,
-                        foregroundColor: Colors.black,
+                        backgroundColor: AppTheme.playerPrimary,
+                        foregroundColor: Colors.white,
                       ),
                       onPressed: () async {
                         await HapticFeedback.mediumImpact();
@@ -196,14 +217,18 @@ class NowPlayingScreen extends StatelessWidget {
                         },
                         color: player.loop == Loop.off
                             ? scheme.onSurface
-                            : AppTheme.nowPlayingAmber,
+                            : AppTheme.playerPrimarySoft,
                       ),
                     ),
                   ],
                 ),
                 if (player.buffering) ...[
                   const SizedBox(height: 12),
-                  const LinearProgressIndicator(),
+                  LinearProgressIndicator(
+                    color: AppTheme.playerPrimary,
+                    backgroundColor:
+                        AppTheme.playerPrimary.withValues(alpha: 0.18),
+                  ),
                 ],
                 const Spacer(),
               ],

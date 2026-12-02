@@ -21,6 +21,8 @@ class ShellScreen extends StatefulWidget {
 class _ShellScreenState extends State<ShellScreen> {
   int _index = 0;
   bool _restoredFooter = false;
+  final _homeNavKey = GlobalKey<NavigatorState>();
+  final _serversNavKey = GlobalKey<NavigatorState>();
 
   void _maybeRestoreFooter() {
     if (_restoredFooter) return;
@@ -31,17 +33,35 @@ class _ShellScreenState extends State<ShellScreen> {
         ? state.continueListening.first
         : (state.recent.isNotEmpty ? state.recent.first : null);
     if (event == null) return;
+    final server = state.servers.cast<ServerConfig?>().firstWhere(
+          (s) => s?.id == event.serverId,
+          orElse: () => null,
+        );
     context.read<PlayerController>().restoreLastPlayed(
           TrackItem(
             id: 'history-${event.serverId}-${event.trackPath}',
             serverId: event.serverId,
-            protocol: ServerProtocol.smb,
+            protocol: server?.protocol ?? ServerProtocol.smb,
             title: event.title,
             path: event.trackPath,
             artist: event.artist,
             album: event.album,
+            share: server?.share,
           ),
         );
+  }
+
+  Future<bool> _onWillPop() async {
+    final nav = switch (_index) {
+      0 => _homeNavKey.currentState,
+      1 => _serversNavKey.currentState,
+      _ => null,
+    };
+    if (nav != null && nav.canPop()) {
+      nav.pop();
+      return false;
+    }
+    return true;
   }
 
   @override
@@ -52,40 +72,60 @@ class _ShellScreenState extends State<ShellScreen> {
       WidgetsBinding.instance.addPostFrameCallback((_) => _maybeRestoreFooter());
     }
 
-    final pages = const [
-      HomeScreen(),
-      ServersScreen(),
-      SettingsScreen(),
+    final pages = [
+      Navigator(
+        key: _homeNavKey,
+        onGenerateRoute: (_) => MaterialPageRoute(
+          builder: (_) => const HomeScreen(),
+        ),
+      ),
+      Navigator(
+        key: _serversNavKey,
+        onGenerateRoute: (_) => MaterialPageRoute(
+          builder: (_) => const ServersScreen(),
+        ),
+      ),
+      const SettingsScreen(),
     ];
 
-    return Scaffold(
-      body: IndexedStack(index: _index, children: pages),
-      bottomNavigationBar: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          const MiniPlayer(),
-          NavigationBar(
-            selectedIndex: _index,
-            onDestinationSelected: (value) => setState(() => _index = value),
-            destinations: [
-              NavigationDestination(
-                icon: const Icon(Icons.home_outlined),
-                selectedIcon: const Icon(Icons.home_rounded),
-                label: s.home,
-              ),
-              NavigationDestination(
-                icon: const Icon(Icons.dns_outlined),
-                selectedIcon: const Icon(Icons.dns_rounded),
-                label: s.servers,
-              ),
-              NavigationDestination(
-                icon: const Icon(Icons.tune_outlined),
-                selectedIcon: const Icon(Icons.tune_rounded),
-                label: s.settings,
-              ),
-            ],
-          ),
-        ],
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) async {
+        if (didPop) return;
+        final shouldPop = await _onWillPop();
+        if (shouldPop && context.mounted) {
+          // Root shell — ignore further pops.
+        }
+      },
+      child: Scaffold(
+        body: IndexedStack(index: _index, children: pages),
+        bottomNavigationBar: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const MiniPlayer(),
+            NavigationBar(
+              selectedIndex: _index,
+              onDestinationSelected: (value) => setState(() => _index = value),
+              destinations: [
+                NavigationDestination(
+                  icon: const Icon(Icons.home_outlined),
+                  selectedIcon: const Icon(Icons.home_rounded),
+                  label: s.home,
+                ),
+                NavigationDestination(
+                  icon: const Icon(Icons.dns_outlined),
+                  selectedIcon: const Icon(Icons.dns_rounded),
+                  label: s.servers,
+                ),
+                NavigationDestination(
+                  icon: const Icon(Icons.tune_outlined),
+                  selectedIcon: const Icon(Icons.tune_rounded),
+                  label: s.settings,
+                ),
+              ],
+            ),
+          ],
+        ),
       ),
     );
   }

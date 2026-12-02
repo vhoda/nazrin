@@ -42,13 +42,12 @@ class SmbBrowserService {
         if (entry.name == '.' || entry.name == '..') continue;
         if (entry.stat.isHidden) continue;
         final fullPath = joinRemotePath(path, entry.name);
+        if (isCoverFile(entry.name)) continue;
         final kind = entry.isDirectory
             ? RemoteEntryKind.directory
-            : isCoverFile(entry.name)
-                ? RemoteEntryKind.cover
-                : isAudioFile(entry.name)
-                    ? RemoteEntryKind.audio
-                    : RemoteEntryKind.other;
+            : isAudioFile(entry.name)
+                ? RemoteEntryKind.audio
+                : RemoteEntryKind.other;
         if (kind == RemoteEntryKind.other) continue;
         mapped.add(
           RemoteEntry(

@@ -67,19 +67,34 @@ class AppStrings {
       : '$count events ready for a future Wrapped';
   String get codecs => 'Codecs';
   String get codecsHint => _es
-      ? 'FLAC, módulos OpenMPT, VGM y más vía FFmpeg/mpv'
-      : 'FLAC, OpenMPT modules, VGM and more via FFmpeg/mpv';
+      ? 'FLAC, módulos OpenMPT (xm/it/s3m/mptm), VGM y más vía FFmpeg/mpv'
+      : 'FLAC, OpenMPT modules (xm/it/s3m/mptm), VGM and more via FFmpeg/mpv';
   String get iosInstall => _es ? 'Instalación iOS' : 'iOS install';
   String get iosInstallHint => _es
       ? 'IPA por GitHub Actions + SideStore, sin App Store'
       : 'IPA via GitHub Actions + SideStore, no App Store';
   String get refreshData => _es ? 'Actualizar datos' : 'Refresh data';
   String get refreshDataHint => _es ? 'Recargar servidores e historial' : 'Reload servers and history';
-  String get languageSystem => _es ? 'Sistema (ES / EN)' : 'System (ES / EN)';
+  String get languageSystem => _es ? 'Idioma del sistema' : 'System language';
+  String get languageHint => _es
+      ? 'Sigue el idioma del teléfono (ES / EN)'
+      : 'Follows the phone language (ES / EN)';
   String get prefetch => _es ? 'Caché de cola' : 'Queue cache';
   String get prefetchHint => _es
       ? 'Precarga las siguientes pistas para redes móviles'
       : 'Prefetches upcoming tracks for mobile networks';
+  String get settingsPlayback => _es ? 'Reproducción' : 'Playback';
+  String get settingsLibrary => _es ? 'Biblioteca' : 'Library';
+  String get settingsAbout => _es ? 'Acerca de' : 'About';
+  String get appVersion => _es ? 'Versión' : 'Version';
+  String get openmptSupport => _es ? 'Soporte OpenMPT' : 'OpenMPT support';
+  String get openmptHint => _es
+      ? 'Los módulos se decodifican a WAV con libopenmpt'
+      : 'Modules are decoded to WAV with libopenmpt';
+  String get coverArt => _es ? 'Carátulas' : 'Cover art';
+  String get coverArtHint => _es
+      ? 'Lee cover/folder/front de la carpeta; si no hay, #19191A'
+      : 'Reads cover/folder/front from the folder; else #19191A';
   String get format => _es ? 'Formato' : 'Format';
   String get pathLabel => _es ? 'Ruta' : 'Path';
   String get serverNotFound => _es ? 'Servidor no encontrado' : 'Server not found';

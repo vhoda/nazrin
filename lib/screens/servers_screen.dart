@@ -19,10 +19,10 @@ class ServersScreen extends StatelessWidget {
     final scheme = Theme.of(context).colorScheme;
 
     return Scaffold(
-      floatingActionButton: FloatingActionButton.extended(
+      floatingActionButton: FloatingActionButton(
         onPressed: () => _edit(context),
-        icon: const Icon(Icons.add_rounded),
-        label: Text(s.add),
+        tooltip: s.add,
+        child: const Icon(Icons.add),
       ),
       body: CustomScrollView(
         slivers: [

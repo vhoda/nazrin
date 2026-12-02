@@ -74,13 +74,12 @@ class FtpBrowserService {
         for (final entry in entries) {
           if (entry.name == '.' || entry.name == '..') continue;
           final fullPath = joinRemotePath(path, entry.name);
+          if (isCoverFile(entry.name)) continue;
           final kind = entry.type == FTPEntryType.dir
               ? RemoteEntryKind.directory
-              : isCoverFile(entry.name)
-                  ? RemoteEntryKind.cover
-                  : isAudioFile(entry.name)
-                      ? RemoteEntryKind.audio
-                      : RemoteEntryKind.other;
+              : isAudioFile(entry.name)
+                  ? RemoteEntryKind.audio
+                  : RemoteEntryKind.other;
           if (kind == RemoteEntryKind.other) continue;
           mapped.add(
             RemoteEntry(

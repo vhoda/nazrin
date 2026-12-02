@@ -45,7 +45,28 @@ bool isModuleFile(String name) {
   return modules.contains(extensionOf(name));
 }
 
-bool isCoverFile(String name) => coverNames.contains(name.toLowerCase());
+bool isCoverFile(String name) {
+  final lower = name.toLowerCase();
+  if (coverNames.contains(lower)) return true;
+  final ext = extensionOf(name);
+  const imageExts = {'jpg', 'jpeg', 'png', 'webp', 'gif', 'bmp'};
+  if (!imageExts.contains(ext)) return false;
+  final base = lower.contains('.')
+      ? lower.substring(0, lower.lastIndexOf('.'))
+      : lower;
+  const stems = {
+    'cover',
+    'folder',
+    'front',
+    'album',
+    'albumart',
+    'album_art',
+    'album-art',
+    'artwork',
+    'art',
+  };
+  return stems.contains(base);
+}
 
 String titleFromFileName(String name) {
   final index = name.lastIndexOf('.');

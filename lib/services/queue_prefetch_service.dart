@@ -8,9 +8,10 @@ import '../data/server_repository.dart';
 import '../models/server_config.dart';
 import '../models/track_item.dart';
 import 'ftp_browser_service.dart';
+import 'module_transcoder.dart';
 
 /// Downloads the next tracks in the queue to local disk so mobile playback
-/// does not stall on large FLAC/MP3 files.
+/// does not stall on large FLAC/MP3 files. Modules are decoded to WAV.
 class QueuePrefetchService {
   QueuePrefetchService({
     ServerRepository? servers,
@@ -44,6 +45,8 @@ class QueuePrefetchService {
     _ready.remove(_key(track));
     return null;
   }
+
+  Future<File> ensureLocal(TrackItem track) => _ensureCached(track);
 
   Future<void> prefetchUpcoming({
     required List<TrackItem> queue,
@@ -113,6 +116,13 @@ class QueuePrefetchService {
       await file.delete();
     }
     await part.rename(file.path);
+
+    if (ModuleTranscoder.needsTranscode(track.path)) {
+      final wav = await ModuleTranscoder.toWav(file);
+      _ready[_key(track)] = wav.path;
+      return wav;
+    }
+
     _ready[_key(track)] = file.path;
     return file;
   }

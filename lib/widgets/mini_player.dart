@@ -7,8 +7,8 @@ import 'package:provider/provider.dart';
 import '../l10n/app_strings.dart';
 import '../services/player_controller.dart';
 import '../theme/app_theme.dart';
-import 'animated_metadata.dart';
 import 'cover_placeholder.dart';
+import 'odometer_text.dart';
 import 'player_route.dart';
 
 class MiniPlayer extends StatelessWidget {
@@ -47,7 +47,10 @@ class MiniPlayer extends StatelessWidget {
                       tag: 'nazrin-cover',
                       child: CoverArtView(
                         bytes: player.coverBytes,
+                        previousBytes: player.previousCoverBytes,
                         size: 48,
+                        usePlayerPalette: true,
+                        fallbackColor: AppTheme.missingCover,
                       ),
                     ),
                     const SizedBox(width: 12),
@@ -56,7 +59,7 @@ class MiniPlayer extends StatelessWidget {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          AnimatedMetadataText(
+                          OdometerText(
                             text: player.displayTitle.isEmpty
                                 ? track.title
                                 : player.displayTitle,
@@ -67,7 +70,7 @@ class MiniPlayer extends StatelessWidget {
                                 .titleSmall
                                 ?.copyWith(fontWeight: FontWeight.w700),
                           ),
-                          AnimatedMetadataText(
+                          OdometerText(
                             text: artist,
                             textAlign: TextAlign.start,
                             maxLines: 1,
@@ -88,7 +91,7 @@ class MiniPlayer extends StatelessWidget {
                         player.playing
                             ? Icons.pause_rounded
                             : Icons.play_arrow_rounded,
-                        color: AppTheme.nowPlayingAmber,
+                        color: AppTheme.playerPrimarySoft,
                       ),
                     ),
                     IconButton(

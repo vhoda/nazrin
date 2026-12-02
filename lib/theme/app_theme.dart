@@ -5,6 +5,10 @@ import 'package:material_ui/material_ui.dart';
 class AppTheme {
   static const seed = Color(0xFF6E56CF);
   static const nowPlayingAmber = Color(0xFFFFB454);
+  static const playerPrimary = Color(0xFF9676A8);
+  static const playerPrimaryDark = Color(0xFF6F557E);
+  static const playerPrimarySoft = Color(0xFFB79BC4);
+  static const missingCover = Color(0xFF19191A);
 
   static ExpressiveThemeData buildExpressive() {
     final fontFamily = GoogleFonts.outfit().fontFamily;

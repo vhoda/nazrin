@@ -1,7 +1,7 @@
 name: iosplayer
 description: Nazrin — remote audio player with wide codecs and SMB/FTP for iOS and Android.
 publish_to: 'none'
-version: 1.1.0+2
+version: 1.2.0+3
 
 environment:
   sdk: ^3.14.0
@@ -26,11 +26,19 @@ dependencies:
   material_expressive: ^0.10.0
   flutter_localizations:
     sdk: flutter
+  ffmpeg_kit_extended_flutter: 1.0.2
 
 dev_dependencies:
   flutter_test:
     sdk: flutter
   flutter_lints: ^6.0.0
+
+hooks:
+  user_defines:
+    ffmpeg_kit_extended_flutter:
+      type: "audio"
+      gpl: false
+      small: true
 
 flutter:
   uses-material-design: true

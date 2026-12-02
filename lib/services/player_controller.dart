@@ -9,8 +9,10 @@ import '../data/server_repository.dart';
 import '../models/playback_event.dart';
 import '../models/track_item.dart';
 import '../services/audio_extensions.dart';
+import 'cover_art_service.dart';
 import 'ftp_range_proxy.dart';
 import 'media_uri_builder.dart';
+import 'module_transcoder.dart';
 import 'queue_prefetch_service.dart';
 
 typedef PlayerErrorCallback = void Function(String message);
@@ -21,10 +23,12 @@ class PlayerController extends ChangeNotifier {
     HistoryRepository? history,
     FtpRangeProxy? proxy,
     QueuePrefetchService? prefetch,
+    CoverArtService? covers,
   })  : _servers = servers ?? ServerRepository(),
         _history = history ?? HistoryRepository(),
         _proxy = proxy ?? FtpRangeProxy(),
-        _prefetch = prefetch ?? QueuePrefetchService() {
+        _prefetch = prefetch ?? QueuePrefetchService(),
+        _covers = covers ?? CoverArtService() {
     _uriBuilder = MediaUriBuilder(_proxy);
   }
 
@@ -32,11 +36,13 @@ class PlayerController extends ChangeNotifier {
   final HistoryRepository _history;
   final FtpRangeProxy _proxy;
   final QueuePrefetchService _prefetch;
+  final CoverArtService _covers;
   late final MediaUriBuilder _uriBuilder;
 
   Player? _player;
   final List<StreamSubscription<dynamic>> _subs = [];
   PlayerErrorCallback? onUserError;
+  int _playGeneration = 0;
 
   List<TrackItem> queue = [];
   int index = -1;
@@ -47,12 +53,16 @@ class PlayerController extends ChangeNotifier {
   Duration position = Duration.zero;
   Duration duration = Duration.zero;
   Uint8List? coverBytes;
+  Uint8List? previousCoverBytes;
   String? errorMessage;
   Map<String, String> metadata = {};
   String? fileFormat;
   double? audioBitrate;
   int? sampleRate;
   TrackItem? lastPlayed;
+
+  double? _stableBitrate;
+  Timer? _bitrateSettle;
 
   TrackItem? get current =>
       index >= 0 && index < queue.length ? queue[index] : null;
@@ -64,6 +74,7 @@ class PlayerController extends ChangeNotifier {
   Future<void> initialize() async {
     if (_player != null) return;
     await _proxy.ensureStarted();
+    unawaited(ModuleTranscoder.ensureReady());
     _player = Player();
     _player!.setLogLevel(LogLevel.warn);
     await _player!.setMediaSession(const MediaSession());
@@ -116,17 +127,16 @@ class PlayerController extends ChangeNotifier {
         notifyListeners();
       }),
       _player!.stream.coverArt.listen((art) {
-        coverBytes = art?.bytes;
-        notifyListeners();
+        final bytes = art?.bytes;
+        if (bytes != null && bytes.isNotEmpty) {
+          _setCover(bytes);
+        }
       }),
       _player!.stream.fileFormat.listen((value) {
         fileFormat = value.isEmpty ? null : value;
         notifyListeners();
       }),
-      _player!.stream.audioBitrate.listen((value) {
-        audioBitrate = value;
-        notifyListeners();
-      }),
+      _player!.stream.audioBitrate.listen(_onBitrate),
       _player!.stream.audioSampleRate.listen((value) {
         sampleRate = value == 0 ? null : value;
         notifyListeners();
@@ -138,8 +148,14 @@ class PlayerController extends ChangeNotifier {
           _commitHistory();
           index = playlist.index;
           lastPlayed = queue[index];
-          coverBytes = null;
+          _beginCoverTransition();
+          metadata = {};
+          fileFormat = null;
+          _stableBitrate = null;
+          audioBitrate = null;
+          sampleRate = null;
           unawaited(_prefetchAround());
+          unawaited(_loadFolderCover(queue[index]));
           notifyListeners();
         }
       }),
@@ -160,6 +176,47 @@ class PlayerController extends ChangeNotifier {
     ]);
   }
 
+  void _onBitrate(double? value) {
+    if (value == null) return;
+    audioBitrate = value;
+    final rounded = value <= 0 ? null : (value / 8).round() * 8.0;
+    if (rounded == null) return;
+    if (_stableBitrate == null) {
+      _stableBitrate = rounded;
+      notifyListeners();
+      return;
+    }
+    if ((rounded - _stableBitrate!).abs() < 16) return;
+    _bitrateSettle?.cancel();
+    _bitrateSettle = Timer(const Duration(milliseconds: 900), () {
+      if (_stableBitrate == rounded) return;
+      _stableBitrate = rounded;
+      notifyListeners();
+    });
+  }
+
+  void _beginCoverTransition() {
+    if (coverBytes != null && coverBytes!.isNotEmpty) {
+      previousCoverBytes = coverBytes;
+    }
+    coverBytes = null;
+  }
+
+  void _setCover(Uint8List bytes) {
+    coverBytes = bytes;
+    notifyListeners();
+  }
+
+  Future<void> _loadFolderCover(TrackItem track) async {
+    try {
+      final bytes = await _covers.coverForTrack(track);
+      if (bytes == null || bytes.isEmpty) return;
+      if (current?.id != track.id && current?.path != track.path) return;
+      if (coverBytes != null && coverBytes!.isNotEmpty) return;
+      _setCover(bytes);
+    } catch (_) {}
+  }
+
   bool _isBenignNetworkNoise(String text) {
     final lower = text.toLowerCase();
     if (lower.contains('smb2') &&
@@ -178,41 +235,81 @@ class PlayerController extends ChangeNotifier {
   Future<void> playTracks(List<TrackItem> tracks, {int startIndex = 0}) async {
     await initialize();
     if (tracks.isEmpty) return;
+    final gen = ++_playGeneration;
     _commitHistory();
     queue = List.of(tracks);
     index = startIndex.clamp(0, queue.length - 1);
     lastPlayed = queue[index];
-    coverBytes = null;
+    _beginCoverTransition();
     metadata = {};
     errorMessage = null;
     fileFormat = null;
     audioBitrate = null;
+    _stableBitrate = null;
     sampleRate = null;
+    buffering = true;
+    // Footer / now-playing appear immediately, before network/transcode work.
     notifyListeners();
+    unawaited(_loadFolderCover(queue[index]));
 
-    final medias = <Media>[];
-    for (final track in queue) {
-      medias.add(await _mediaFor(track));
+    try {
+      final currentMedia = await _mediaFor(queue[index]);
+      if (gen != _playGeneration) return;
+      await _player!.open(currentMedia, play: true);
+      if (gen != _playGeneration) return;
+      notifyListeners();
+
+      unawaited(_fillPlaylistAround(gen));
+      unawaited(_prefetchAround());
+    } catch (error) {
+      if (gen != _playGeneration) return;
+      errorMessage = '$error';
+      onUserError?.call('$error');
+      buffering = false;
+      notifyListeners();
+      rethrow;
     }
+  }
 
-    await _player!.openAll(medias, index: index, play: true);
-    unawaited(_prefetchAround());
-    notifyListeners();
+  Future<void> _fillPlaylistAround(int gen) async {
+    try {
+      for (var i = index + 1; i < queue.length; i++) {
+        if (gen != _playGeneration) return;
+        final media = await _mediaFor(queue[i]);
+        if (gen != _playGeneration) return;
+        await _player!.add(media);
+      }
+      for (var i = index - 1; i >= 0; i--) {
+        if (gen != _playGeneration) return;
+        final media = await _mediaFor(queue[i]);
+        if (gen != _playGeneration) return;
+        await _player!.insert(0, media);
+      }
+    } catch (_) {
+      // Best-effort queue fill; current track already playing.
+    }
   }
 
   Future<Media> _mediaFor(TrackItem track) async {
-    final cached = await _prefetch.localUriFor(track);
-    final server = await _servers.getServer(track.serverId);
-    if (server == null) {
-      throw StateError('server missing');
+    Uri? uri = await _prefetch.localUriFor(track);
+
+    if (uri == null && ModuleTranscoder.needsTranscode(track.path)) {
+      final local = await _prefetch.ensureLocal(track);
+      uri = Uri.file(local.path);
     }
-    final password = await _servers.passwordFor(server.id);
-    final uri = cached ??
-        await _uriBuilder.build(
-          server: server,
-          password: password,
-          track: track,
-        );
+
+    if (uri == null) {
+      final server = await _servers.getServer(track.serverId);
+      if (server == null) {
+        throw StateError('server missing');
+      }
+      final password = await _servers.passwordFor(server.id);
+      uri = await _uriBuilder.build(
+        server: server,
+        password: password,
+        track: track,
+      );
+    }
 
     final extras = <String, Object?>{
       'title': track.title,
@@ -340,6 +437,7 @@ class PlayerController extends ChangeNotifier {
         (ext.isEmpty ? '' : ext.toUpperCase());
   }
 
+  /// Stable tech line (no bitrate flicker). Bitrate is separate.
   String get displayDetails {
     final parts = <String>[];
     if (displayFormat.isNotEmpty) parts.add(displayFormat);
@@ -349,14 +447,16 @@ class PlayerController extends ChangeNotifier {
           : '$sampleRate Hz';
       parts.add(khz);
     }
-    if (audioBitrate != null && audioBitrate! > 0) {
-      parts.add('${audioBitrate!.round()} kbps');
-    }
-    final path = (current ?? lastPlayed)?.path;
-    if (path != null && path.isNotEmpty) {
-      parts.add(fileNameOf(path));
+    if (_stableBitrate != null && _stableBitrate! > 0) {
+      parts.add('${_stableBitrate!.round()} kbps');
     }
     return parts.join(' · ');
+  }
+
+  String get displayFileName {
+    final path = (current ?? lastPlayed)?.path;
+    if (path == null || path.isEmpty) return '';
+    return fileNameOf(path);
   }
 
   Duration _listened = Duration.zero;
@@ -398,6 +498,7 @@ class PlayerController extends ChangeNotifier {
 
   @override
   void dispose() {
+    _bitrateSettle?.cancel();
     _commitHistory();
     for (final sub in _subs) {
       unawaited(sub.cancel());
