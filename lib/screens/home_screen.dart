@@ -11,6 +11,7 @@ import '../services/audio_extensions.dart';
 import '../services/cover_art_service.dart';
 import '../state/app_state.dart';
 import '../theme/app_theme.dart';
+import '../widgets/app_page_route.dart';
 import '../widgets/cover_placeholder.dart';
 import '../widgets/inset_group.dart';
 import '../widgets/large_title.dart';
@@ -105,7 +106,7 @@ class HomeScreen extends StatelessWidget {
 
   static Future<void> _openEditor(BuildContext context) async {
     await Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => const ServerEditorScreen()),
+      appPageRoute(builder: (_) => const ServerEditorScreen()),
     );
     if (context.mounted) {
       await context.read<AppState>().refresh();
@@ -117,7 +118,7 @@ class HomeScreen extends StatelessWidget {
     ServerConfig server,
   ) async {
     await Navigator.of(context).push(
-      MaterialPageRoute(builder: (_) => BrowserScreen(server: server)),
+      appPageRoute(builder: (_) => BrowserScreen(server: server)),
     );
   }
 

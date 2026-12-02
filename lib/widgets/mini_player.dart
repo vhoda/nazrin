@@ -8,7 +8,7 @@ import '../l10n/app_strings.dart';
 import '../services/player_controller.dart';
 import '../theme/app_theme.dart';
 import 'cover_placeholder.dart';
-import 'odometer_text.dart';
+import 'odometer_marquee.dart';
 import 'player_route.dart';
 
 class MiniPlayer extends StatelessWidget {
@@ -22,9 +22,12 @@ class MiniPlayer extends StatelessWidget {
 
     final s = AppStrings.of(context);
     final scheme = Theme.of(context).colorScheme;
-    final artist = player.displayArtist.isEmpty
-        ? s.unknownArtist
-        : player.displayArtist;
+    final title = player.displayTitle.isEmpty ? track.title : player.displayTitle;
+    final artist = player.isCurrentModule
+        ? player.displayArtist
+        : (player.displayArtist.isEmpty
+            ? s.unknownArtist
+            : player.displayArtist);
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
@@ -59,21 +62,17 @@ class MiniPlayer extends StatelessWidget {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          OdometerText(
-                            text: player.displayTitle.isEmpty
-                                ? track.title
-                                : player.displayTitle,
-                            textAlign: TextAlign.start,
-                            maxLines: 1,
+                          OdometerMarquee(
+                            text: title,
+                            height: 20,
                             style: Theme.of(context)
                                 .textTheme
                                 .titleSmall
                                 ?.copyWith(fontWeight: FontWeight.w700),
                           ),
-                          OdometerText(
+                          OdometerMarquee(
                             text: artist,
-                            textAlign: TextAlign.start,
-                            maxLines: 1,
+                            height: 18,
                             style: Theme.of(context)
                                 .textTheme
                                 .bodySmall

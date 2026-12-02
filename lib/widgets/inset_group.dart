@@ -45,6 +45,8 @@ class InsetTile extends StatelessWidget {
     this.leading,
     this.trailing = const Icon(Icons.chevron_right_rounded),
     this.onTap,
+    this.titleColor,
+    this.subtitleColor,
   });
 
   final String title;
@@ -52,14 +54,25 @@ class InsetTile extends StatelessWidget {
   final Widget? leading;
   final Widget? trailing;
   final VoidCallback? onTap;
+  final Color? titleColor;
+  final Color? subtitleColor;
 
   @override
   Widget build(BuildContext context) {
     return ListTile(
       onTap: onTap,
       leading: leading,
-      title: Text(title),
-      subtitle: subtitle == null ? null : Text(subtitle!),
+      title: Text(
+        title,
+        style: titleColor == null ? null : TextStyle(color: titleColor),
+      ),
+      subtitle: subtitle == null
+          ? null
+          : Text(
+              subtitle!,
+              style:
+                  subtitleColor == null ? null : TextStyle(color: subtitleColor),
+            ),
       trailing: trailing,
       contentPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
     );

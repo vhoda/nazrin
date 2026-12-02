@@ -74,6 +74,21 @@ String titleFromFileName(String name) {
   return name.substring(0, index);
 }
 
+/// Best-effort parse of `Artist - Title` (optional track number prefix).
+({String title, String? artist}) parseTrackName(String fileName) {
+  final base = titleFromFileName(fileName).trim();
+  final cleaned = base.replaceFirst(RegExp(r'^\d{1,3}[\s.\-_]+'), '').trim();
+  final parts = cleaned.split(RegExp(r'\s+[-–—]\s+'));
+  if (parts.length >= 2) {
+    final artist = parts.first.trim();
+    final title = parts.sublist(1).join(' - ').trim();
+    if (artist.isNotEmpty && title.isNotEmpty) {
+      return (title: title, artist: artist);
+    }
+  }
+  return (title: base, artist: null);
+}
+
 String joinRemotePath(String parent, String child) {
   if (parent.isEmpty || parent == '/' || parent == '\\') {
     return child.replaceAll('\\', '/');

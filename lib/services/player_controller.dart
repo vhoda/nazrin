@@ -48,6 +48,7 @@ class PlayerController extends ChangeNotifier {
   int index = -1;
   bool playing = false;
   bool buffering = false;
+  bool switchingTrack = false;
   bool shuffle = false;
   Loop loop = Loop.off;
   Duration position = Duration.zero;
@@ -104,6 +105,9 @@ class PlayerController extends ChangeNotifier {
       }),
       _player!.stream.buffering.listen((value) {
         buffering = value;
+        if (!value && switchingTrack && duration > Duration.zero) {
+          switchingTrack = false;
+        }
         notifyListeners();
       }),
       _player!.stream.position.listen((value) {
@@ -112,6 +116,9 @@ class PlayerController extends ChangeNotifier {
       }),
       _player!.stream.duration.listen((value) {
         duration = value;
+        if (switchingTrack && value > Duration.zero && !buffering) {
+          switchingTrack = false;
+        }
         notifyListeners();
       }),
       _player!.stream.loop.listen((value) {
@@ -148,6 +155,7 @@ class PlayerController extends ChangeNotifier {
           _commitHistory();
           index = playlist.index;
           lastPlayed = queue[index];
+          switchingTrack = true;
           _beginCoverTransition();
           metadata = {};
           fileFormat = null;
@@ -240,6 +248,7 @@ class PlayerController extends ChangeNotifier {
     queue = List.of(tracks);
     index = startIndex.clamp(0, queue.length - 1);
     lastPlayed = queue[index];
+    switchingTrack = true;
     _beginCoverTransition();
     metadata = {};
     errorMessage = null;
@@ -257,6 +266,7 @@ class PlayerController extends ChangeNotifier {
       if (gen != _playGeneration) return;
       await _player!.open(currentMedia, play: true);
       if (gen != _playGeneration) return;
+      switchingTrack = false;
       notifyListeners();
 
       unawaited(_fillPlaylistAround(gen));
@@ -266,9 +276,15 @@ class PlayerController extends ChangeNotifier {
       errorMessage = '$error';
       onUserError?.call('$error');
       buffering = false;
+      switchingTrack = false;
       notifyListeners();
       rethrow;
     }
+  }
+
+  bool get isCurrentModule {
+    final path = (current ?? lastPlayed)?.path;
+    return path != null && isModuleFile(path);
   }
 
   Future<void> _fillPlaylistAround(int gen) async {
@@ -356,6 +372,8 @@ class PlayerController extends ChangeNotifier {
 
   Future<void> next() async {
     _commitHistory();
+    switchingTrack = true;
+    notifyListeners();
     await _player?.next(force: true);
   }
 
@@ -365,6 +383,8 @@ class PlayerController extends ChangeNotifier {
       return;
     }
     _commitHistory();
+    switchingTrack = true;
+    notifyListeners();
     await _player?.previous(force: true);
   }
 
@@ -404,6 +424,11 @@ class PlayerController extends ChangeNotifier {
 
   String get displayTitle {
     final track = current ?? lastPlayed;
+    if (isCurrentModule) {
+      return track?.title.isNotEmpty == true
+          ? track!.title
+          : titleFromFileName(track?.path ?? '');
+    }
     final meta = _meta('title');
     if (meta.isNotEmpty && meta != track?.path) return meta;
     final mediaTitle = _meta('media-title');
@@ -413,16 +438,27 @@ class PlayerController extends ChangeNotifier {
 
   String get displayArtist {
     final track = current ?? lastPlayed;
+    if (isCurrentModule) {
+      return displayFileName;
+    }
     for (final key in ['artist', 'album_artist', 'albumartist', 'composer']) {
       final value = _meta(key);
       if (value.isNotEmpty) return value;
     }
     final fromTrack = track?.artist?.trim();
     if (fromTrack != null && fromTrack.isNotEmpty) return fromTrack;
+    final path = track?.path;
+    if (path != null) {
+      final parsed = parseTrackName(fileNameOf(path));
+      if (parsed.artist != null && parsed.artist!.isNotEmpty) {
+        return parsed.artist!;
+      }
+    }
     return '';
   }
 
   String get displayAlbum {
+    if (isCurrentModule) return '';
     final track = current ?? lastPlayed;
     final meta = _meta('album');
     if (meta.isNotEmpty) return meta;

@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 import 'package:uuid/uuid.dart';
@@ -7,15 +9,26 @@ import '../models/remote_entry.dart';
 import '../models/server_config.dart';
 import '../models/track_item.dart';
 import '../services/audio_extensions.dart';
+import '../services/cover_art_service.dart';
 import '../services/player_controller.dart';
 import '../state/app_state.dart';
+import '../theme/app_theme.dart';
+import '../widgets/app_page_route.dart';
+import '../widgets/cover_placeholder.dart';
 import '../widgets/inset_group.dart';
 import '../widgets/top_toast.dart';
 
 class BrowserScreen extends StatefulWidget {
-  const BrowserScreen({super.key, required this.server});
+  const BrowserScreen({
+    super.key,
+    required this.server,
+    this.share,
+    this.path = '',
+  });
 
   final ServerConfig server;
+  final String? share;
+  final String path;
 
   @override
   State<BrowserScreen> createState() => _BrowserScreenState();
@@ -23,12 +36,15 @@ class BrowserScreen extends StatefulWidget {
 
 class _BrowserScreenState extends State<BrowserScreen> {
   final _uuid = const Uuid();
-  late String? _share = widget.server.share;
-  late String _path = widget.server.initialPath;
+  static final _covers = CoverArtService();
+
   List<String> _shares = [];
   List<RemoteEntry> _entries = [];
   bool _loading = true;
   String? _error;
+  Uint8List? _folderCover;
+
+  String? get _share => widget.share ?? widget.server.share;
 
   @override
   void initState() {
@@ -50,18 +66,28 @@ class _BrowserScreenState extends State<BrowserScreen> {
           password: password,
         );
         _entries = [];
+        _folderCover = null;
       } else if (widget.server.isSmb) {
         _entries = await state.smb.listDirectory(
           server: widget.server,
           password: password,
           share: _share!,
-          path: _path,
+          path: widget.path,
+        );
+        _folderCover = await _covers.coverForFolder(
+          serverId: widget.server.id,
+          folderPath: widget.path,
+          share: _share,
         );
       } else {
         _entries = await state.ftp.listDirectory(
           server: widget.server,
           password: password,
-          path: _path,
+          path: widget.path,
+        );
+        _folderCover = await _covers.coverForFolder(
+          serverId: widget.server.id,
+          folderPath: widget.path,
         );
       }
     } catch (error) {
@@ -71,34 +97,51 @@ class _BrowserScreenState extends State<BrowserScreen> {
     }
   }
 
-  Future<void> _openDirectory(RemoteEntry entry) async {
-    setState(() => _path = entry.path);
-    await _load();
+  void _openDirectory(RemoteEntry entry) {
+    Navigator.of(context).push(
+      appPageRoute(
+        builder: (_) => BrowserScreen(
+          server: widget.server,
+          share: _share,
+          path: entry.path,
+        ),
+      ),
+    );
   }
 
-  Future<void> _openShare(String share) async {
-    setState(() {
-      _share = share;
-      _path = '';
-    });
-    await _load();
+  void _openShare(String share) {
+    Navigator.of(context).push(
+      appPageRoute(
+        builder: (_) => BrowserScreen(
+          server: widget.server,
+          share: share,
+          path: '',
+        ),
+      ),
+    );
   }
 
   Future<void> _playFrom(RemoteEntry entry) async {
     final audios = _entries.where((e) => e.isAudio).toList();
     final start = audios.indexWhere((e) => e.path == entry.path);
-    final tracks = [
-      for (final audio in audios)
+    final folderLabel =
+        fileNameOf(widget.path).isEmpty ? null : fileNameOf(widget.path);
+    final tracks = <TrackItem>[];
+    for (final audio in audios) {
+      final parsed = parseTrackName(audio.name);
+      tracks.add(
         TrackItem(
           id: _uuid.v4(),
           serverId: widget.server.id,
           protocol: widget.server.protocol,
-          title: titleFromFileName(audio.name),
+          title: parsed.title,
           path: audio.path,
+          artist: isModuleFile(audio.name) ? audio.name : parsed.artist,
           share: _share,
-          album: fileNameOf(_path).isEmpty ? null : fileNameOf(_path),
+          album: folderLabel,
         ),
-    ];
+      );
+    }
     try {
       await context.read<PlayerController>().playTracks(
             tracks,
@@ -111,117 +154,108 @@ class _BrowserScreenState extends State<BrowserScreen> {
     }
   }
 
-  Future<bool> _onWillPop() async {
-    if (widget.server.isSmb &&
-        _share != null &&
-        _share!.isNotEmpty &&
-        _path.isEmpty &&
-        (widget.server.share == null || widget.server.share!.isEmpty)) {
-      setState(() {
-        _share = null;
-        _shares = [];
-      });
-      await _load();
-      return false;
-    }
-    if (_path.isNotEmpty) {
-      setState(() => _path = parentRemotePath(_path));
-      await _load();
-      return false;
-    }
-    return true;
-  }
-
   @override
   Widget build(BuildContext context) {
     final s = AppStrings.of(context);
     final title = widget.server.isSmb && (_share == null || _share!.isEmpty)
         ? s.shares
-        : (_path.isEmpty ? (_share ?? widget.server.name) : fileNameOf(_path));
+        : (widget.path.isEmpty
+            ? (_share ?? widget.server.name)
+            : fileNameOf(widget.path));
 
-    return PopScope(
-      canPop: false,
-      onPopInvokedWithResult: (didPop, _) async {
-        if (didPop) return;
-        final shouldPop = await _onWillPop();
-        if (shouldPop && context.mounted) {
-          Navigator.of(context).pop();
-        }
-      },
-      child: Scaffold(
-        appBar: AppBar(
-          title: Text(title),
-          actions: [
-            IconButton(
-              onPressed: _loading ? null : _load,
-              icon: const Icon(Icons.refresh_rounded),
-            ),
-          ],
-        ),
-        body: _loading
-            ? const Center(child: CircularProgressIndicator())
-            : _error != null
-                ? Center(
-                    child: Padding(
-                      padding: const EdgeInsets.all(24),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Text(_error!, textAlign: TextAlign.center),
-                          const SizedBox(height: 12),
-                          FilledButton(
-                            onPressed: _load,
-                            child: Text(s.retry),
-                          ),
-                        ],
-                      ),
-                    ),
-                  )
-                : widget.server.isSmb && (_share == null || _share!.isEmpty)
-                    ? ListView(
-                        children: [
-                          InsetGroup(
-                            children: [
-                              for (final share in _shares)
-                                InsetTile(
-                                  title: share,
-                                  leading: const Icon(Icons.folder_rounded),
-                                  onTap: () => _openShare(share),
-                                ),
-                            ],
-                          ),
-                        ],
-                      )
-                    : ListView(
-                        children: [
-                          InsetGroup(
-                            children: [
-                              for (final entry in _entries)
-                                InsetTile(
-                                  title: entry.name,
-                                  subtitle: entry.isDirectory
-                                      ? s.folder
-                                      : _sizeLabel(entry.size),
-                                  leading: Icon(
-                                    entry.isDirectory
-                                        ? Icons.folder_rounded
-                                        : Icons.audiotrack_rounded,
-                                  ),
-                                  onTap: () {
-                                    if (entry.isDirectory) {
-                                      _openDirectory(entry);
-                                    } else if (entry.isAudio) {
-                                      _playFrom(entry);
-                                    }
-                                  },
-                                ),
-                            ],
-                          ),
-                          const SizedBox(height: 100),
-                        ],
-                      ),
+    return Scaffold(
+      appBar: AppBar(
+        title: Text(title),
+        actions: [
+          IconButton(
+            onPressed: _loading ? null : _load,
+            icon: const Icon(Icons.refresh_rounded),
+          ),
+        ],
       ),
+      body: _loading
+          ? const Center(child: CircularProgressIndicator())
+          : _error != null
+              ? Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(_error!, textAlign: TextAlign.center),
+                        const SizedBox(height: 12),
+                        FilledButton(
+                          onPressed: _load,
+                          child: Text(s.retry),
+                        ),
+                      ],
+                    ),
+                  ),
+                )
+              : widget.server.isSmb && (_share == null || _share!.isEmpty)
+                  ? ListView(
+                      children: [
+                        InsetGroup(
+                          children: [
+                            for (final share in _shares)
+                              InsetTile(
+                                title: share,
+                                leading: const Icon(Icons.folder_rounded),
+                                onTap: () => _openShare(share),
+                              ),
+                          ],
+                        ),
+                      ],
+                    )
+                  : ListView(
+                      children: [
+                        InsetGroup(
+                          children: [
+                            for (final entry in _entries)
+                              InsetTile(
+                                title: entry.isDirectory
+                                    ? entry.name
+                                    : parseTrackName(entry.name).title,
+                                subtitle: entry.isDirectory
+                                    ? s.folder
+                                    : _subtitleFor(entry, s),
+                                leading: entry.isDirectory
+                                    ? const Icon(Icons.folder_rounded)
+                                    : CoverArtView(
+                                        bytes: _folderCover,
+                                        size: 44,
+                                        borderRadius: 10,
+                                        fallbackColor: AppTheme.missingCover,
+                                      ),
+                                onTap: () {
+                                  if (entry.isDirectory) {
+                                    _openDirectory(entry);
+                                  } else if (entry.isAudio) {
+                                    _playFrom(entry);
+                                  }
+                                },
+                              ),
+                          ],
+                        ),
+                        const SizedBox(height: 100),
+                      ],
+                    ),
     );
+  }
+
+  String _subtitleFor(RemoteEntry entry, AppStrings s) {
+    if (isModuleFile(entry.name)) {
+      return entry.name;
+    }
+    final parsed = parseTrackName(entry.name);
+    if (parsed.artist != null && parsed.artist!.isNotEmpty) {
+      return '${parsed.artist} · ${_sizeLabel(entry.size)}';
+    }
+    final folder = fileNameOf(widget.path);
+    if (folder.isNotEmpty) {
+      return '$folder · ${_sizeLabel(entry.size)}';
+    }
+    return _sizeLabel(entry.size);
   }
 
   String _sizeLabel(int size) {

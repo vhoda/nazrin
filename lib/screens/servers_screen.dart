@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../l10n/app_strings.dart';
 import '../models/server_config.dart';
 import '../state/app_state.dart';
+import '../widgets/app_page_route.dart';
 import '../widgets/inset_group.dart';
 import '../widgets/large_title.dart';
 import 'browser_screen.dart';
@@ -78,7 +79,7 @@ class ServersScreen extends StatelessWidget {
                       ),
                       onTap: () {
                         Navigator.of(context).push(
-                          MaterialPageRoute(
+                          appPageRoute(
                             builder: (_) => BrowserScreen(server: server),
                           ),
                         );
@@ -113,7 +114,7 @@ class ServersScreen extends StatelessWidget {
 
   Future<void> _edit(BuildContext context, {ServerConfig? server}) async {
     await Navigator.of(context).push(
-      MaterialPageRoute(
+      appPageRoute(
         builder: (_) => ServerEditorScreen(existing: server),
       ),
     );

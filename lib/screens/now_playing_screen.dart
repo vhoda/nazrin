@@ -6,8 +6,9 @@ import 'package:provider/provider.dart';
 import '../l10n/app_strings.dart';
 import '../services/player_controller.dart';
 import '../theme/app_theme.dart';
+import '../widgets/app_page_route.dart';
 import '../widgets/cover_placeholder.dart';
-import '../widgets/odometer_text.dart';
+import '../widgets/odometer_marquee.dart';
 import 'queue_screen.dart';
 
 class NowPlayingScreen extends StatelessWidget {
@@ -31,11 +32,16 @@ class NowPlayingScreen extends StatelessWidget {
         : player.duration.inMilliseconds.toDouble();
     final value =
         player.position.inMilliseconds.clamp(0, maxMs.toInt()).toDouble();
-    final artist = player.displayArtist.isEmpty
-        ? s.unknownArtist
-        : player.displayArtist;
-    final album =
-        player.displayAlbum.isEmpty ? s.unknownAlbum : player.displayAlbum;
+
+    final title = player.displayTitle.isEmpty
+        ? s.nothingPlaying
+        : player.displayTitle;
+    final artist = player.isCurrentModule
+        ? player.displayArtist
+        : (player.displayArtist.isEmpty
+            ? s.unknownArtist
+            : player.displayArtist);
+    final album = player.displayAlbum;
 
     return GestureDetector(
       onVerticalDragEnd: (details) {
@@ -51,12 +57,27 @@ class NowPlayingScreen extends StatelessWidget {
             icon: const Icon(Icons.keyboard_arrow_down_rounded),
             onPressed: () => Navigator.of(context).maybePop(),
           ),
-          title: Text(s.nowPlaying),
+          title: Row(
+            children: [
+              Flexible(child: Text(s.nowPlaying)),
+              if (player.switchingTrack) ...[
+                const SizedBox(width: 10),
+                const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: AppTheme.playerPrimarySoft,
+                  ),
+                ),
+              ],
+            ],
+          ),
           actions: [
             IconButton(
               onPressed: () {
                 Navigator.of(context).push(
-                  MaterialPageRoute(builder: (_) => const QueueScreen()),
+                  appPageRoute(builder: (_) => const QueueScreen()),
                 );
               },
               icon: const Icon(Icons.queue_music_rounded),
@@ -67,6 +88,7 @@ class NowPlayingScreen extends StatelessWidget {
           child: Padding(
             padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
             child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 const Spacer(),
                 Hero(
@@ -81,80 +103,32 @@ class NowPlayingScreen extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(height: 28),
-                OdometerText(
-                  text: player.displayTitle.isEmpty
-                      ? s.nothingPlaying
-                      : player.displayTitle,
+                OdometerMarquee(
+                  text: title,
                   style: Theme.of(context).textTheme.headlineSmall?.copyWith(
                         fontWeight: FontWeight.w800,
                       ),
                 ),
                 const SizedBox(height: 8),
-                OdometerText(
+                OdometerMarquee(
                   text: artist,
+                  height: 24,
                   style: Theme.of(context).textTheme.titleMedium?.copyWith(
                         color: scheme.onSurfaceVariant,
                         fontWeight: FontWeight.w600,
                       ),
                 ),
-                const SizedBox(height: 4),
-                OdometerText(
-                  text: album,
-                  maxLines: 1,
-                  style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                        color: scheme.onSurfaceVariant,
-                      ),
-                ),
-                if (player.displayDetails.isNotEmpty) ...[
-                  const SizedBox(height: 10),
-                  Text(
-                    player.displayDetails,
-                    textAlign: TextAlign.center,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                          color: AppTheme.playerPrimarySoft,
-                          letterSpacing: 0.2,
-                        ),
-                  ),
-                ],
-                if (player.displayFileName.isNotEmpty) ...[
+                if (!player.isCurrentModule && album.isNotEmpty) ...[
                   const SizedBox(height: 4),
-                  Text(
-                    player.displayFileName,
-                    textAlign: TextAlign.center,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                          color: scheme.onSurfaceVariant.withValues(alpha: 0.7),
+                  OdometerMarquee(
+                    text: album,
+                    height: 20,
+                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                          color: scheme.onSurfaceVariant,
                         ),
                   ),
                 ],
-                const SizedBox(height: 18),
-                SliderTheme(
-                  data: SliderTheme.of(context).copyWith(
-                    activeTrackColor: AppTheme.playerPrimary,
-                    inactiveTrackColor:
-                        AppTheme.playerPrimary.withValues(alpha: 0.22),
-                    thumbColor: AppTheme.playerPrimarySoft,
-                    overlayColor: AppTheme.playerPrimary.withValues(alpha: 0.16),
-                  ),
-                  child: Slider(
-                    value: value,
-                    max: maxMs,
-                    onChanged: (next) {
-                      player.seek(Duration(milliseconds: next.round()));
-                    },
-                  ),
-                ),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text(_format(player.position)),
-                    Text(_format(player.duration)),
-                  ],
-                ),
-                const SizedBox(height: 8),
+                const SizedBox(height: 22),
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                   children: [
@@ -197,14 +171,6 @@ class NowPlayingScreen extends StatelessWidget {
                       ),
                     ),
                     IconButton(
-                      iconSize: 36,
-                      onPressed: () async {
-                        await HapticFeedback.lightImpact();
-                        await player.next();
-                      },
-                      icon: const Icon(Icons.skip_next_rounded),
-                    ),
-                    IconButton(
                       onPressed: () async {
                         await HapticFeedback.selectionClick();
                         await player.cycleLoop();
@@ -222,12 +188,41 @@ class NowPlayingScreen extends StatelessWidget {
                     ),
                   ],
                 ),
-                if (player.buffering) ...[
-                  const SizedBox(height: 12),
-                  LinearProgressIndicator(
-                    color: AppTheme.playerPrimary,
-                    backgroundColor:
-                        AppTheme.playerPrimary.withValues(alpha: 0.18),
+                const SizedBox(height: 10),
+                SliderTheme(
+                  data: SliderTheme.of(context).copyWith(
+                    activeTrackColor: AppTheme.playerPrimary,
+                    inactiveTrackColor:
+                        AppTheme.playerPrimary.withValues(alpha: 0.22),
+                    thumbColor: AppTheme.playerPrimarySoft,
+                    overlayColor:
+                        AppTheme.playerPrimary.withValues(alpha: 0.16),
+                  ),
+                  child: Slider(
+                    value: value,
+                    max: maxMs,
+                    onChanged: (next) {
+                      player.seek(Duration(milliseconds: next.round()));
+                    },
+                  ),
+                ),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(_format(player.position)),
+                    Text(_format(player.duration)),
+                  ],
+                ),
+                if (player.displayDetails.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  Text(
+                    player.displayDetails,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                          color: AppTheme.playerPrimarySoft,
+                          letterSpacing: 0.2,
+                        ),
                   ),
                 ],
                 const Spacer(),

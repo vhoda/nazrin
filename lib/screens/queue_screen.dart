@@ -1,10 +1,17 @@
+import 'dart:typed_data';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../l10n/app_strings.dart';
+import '../models/track_item.dart';
+import '../services/audio_extensions.dart';
+import '../services/cover_art_service.dart';
 import '../services/player_controller.dart';
 import '../theme/app_theme.dart';
+import '../widgets/cover_placeholder.dart';
 import '../widgets/inset_group.dart';
+import '../widgets/playing_indicator.dart';
 
 class QueueScreen extends StatelessWidget {
   const QueueScreen({super.key});
@@ -14,7 +21,10 @@ class QueueScreen extends StatelessWidget {
     final player = context.watch<PlayerController>();
     final s = AppStrings.of(context);
     return Scaffold(
-      appBar: AppBar(title: Text(s.queue)),
+      appBar: AppBar(
+        title: Text(s.queue),
+        foregroundColor: AppTheme.playerPrimarySoft,
+      ),
       body: player.queue.isEmpty
           ? Center(child: Text(s.emptyQueue))
           : ListView(
@@ -22,30 +32,123 @@ class QueueScreen extends StatelessWidget {
                 InsetGroup(
                   children: [
                     for (var i = 0; i < player.queue.length; i++)
-                      InsetTile(
-                        title: player.queue[i].title,
-                        subtitle: player.queue[i].artist?.trim().isNotEmpty ==
-                                true
-                            ? player.queue[i].artist!
-                            : s.unknownArtist,
-                        leading: Icon(
-                          Icons.music_note_rounded,
-                          color: i == player.index
-                              ? AppTheme.nowPlayingAmber
-                              : null,
-                        ),
-                        trailing: i == player.index
-                            ? const Icon(
-                                Icons.equalizer_rounded,
-                                color: AppTheme.nowPlayingAmber,
-                              )
-                            : null,
+                      _QueueTile(
+                        track: player.queue[i],
+                        index: i,
+                        active: i == player.index,
+                        playing: i == player.index && player.playing,
+                        unknownArtist: s.unknownArtist,
                         onTap: () => player.jumpTo(i),
                       ),
                   ],
                 ),
+                const SizedBox(height: 100),
               ],
             ),
+    );
+  }
+}
+
+class _QueueTile extends StatefulWidget {
+  const _QueueTile({
+    required this.track,
+    required this.index,
+    required this.active,
+    required this.playing,
+    required this.unknownArtist,
+    required this.onTap,
+  });
+
+  final TrackItem track;
+  final int index;
+  final bool active;
+  final bool playing;
+  final String unknownArtist;
+  final VoidCallback onTap;
+
+  @override
+  State<_QueueTile> createState() => _QueueTileState();
+}
+
+class _QueueTileState extends State<_QueueTile> {
+  static final _covers = CoverArtService();
+  Uint8List? _bytes;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void didUpdateWidget(covariant _QueueTile oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.track.path != widget.track.path ||
+        oldWidget.track.serverId != widget.track.serverId) {
+      _bytes = null;
+      _load();
+    }
+  }
+
+  Future<void> _load() async {
+    try {
+      final bytes = await _covers.coverForTrack(widget.track);
+      if (!mounted) return;
+      setState(() => _bytes = bytes);
+    } catch (_) {}
+  }
+
+  String get _title {
+    if (widget.track.title.trim().isNotEmpty) return widget.track.title;
+    return titleFromFileName(fileNameOf(widget.track.path));
+  }
+
+  String get _artist {
+    if (isModuleFile(widget.track.path)) {
+      return fileNameOf(widget.track.path);
+    }
+    final fromTrack = widget.track.artist?.trim();
+    if (fromTrack != null && fromTrack.isNotEmpty) return fromTrack;
+    final parsed = parseTrackName(fileNameOf(widget.track.path));
+    if (parsed.artist != null && parsed.artist!.isNotEmpty) {
+      return parsed.artist!;
+    }
+    final album = widget.track.album?.trim();
+    if (album != null && album.isNotEmpty) return album;
+    return widget.unknownArtist;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return InsetTile(
+      title: _title,
+      subtitle: _artist,
+      titleColor: widget.active ? AppTheme.playerPrimarySoft : null,
+      subtitleColor: widget.active
+          ? AppTheme.playerPrimary.withValues(alpha: 0.85)
+          : null,
+      leading: CoverArtView(
+        bytes: _bytes,
+        size: 44,
+        borderRadius: 10,
+        fallbackColor: AppTheme.missingCover,
+        usePlayerPalette: widget.active,
+      ),
+      trailing: widget.active
+          ? (widget.playing
+              ? const PlayingIndicator()
+              : const Icon(
+                  Icons.pause_rounded,
+                  color: AppTheme.playerPrimarySoft,
+                ))
+          : Text(
+              '${widget.index + 1}',
+              style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
+            ),
+      onTap: widget.onTap,
     );
   }
 }

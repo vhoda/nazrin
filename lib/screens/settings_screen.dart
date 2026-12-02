@@ -91,7 +91,7 @@ class SettingsScreen extends StatelessWidget {
               ),
               InsetTile(
                 title: s.appVersion,
-                subtitle: '1.2.0',
+                subtitle: '1.2.1',
                 leading: CircleAvatar(
                   backgroundColor:
                       AppTheme.playerPrimary.withValues(alpha: 0.25),

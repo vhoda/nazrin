@@ -6,6 +6,7 @@ import '../models/server_config.dart';
 import '../models/track_item.dart';
 import '../services/player_controller.dart';
 import '../state/app_state.dart';
+import '../widgets/app_page_route.dart';
 import '../widgets/mini_player.dart';
 import 'home_screen.dart';
 import 'servers_screen.dart';
@@ -75,13 +76,13 @@ class _ShellScreenState extends State<ShellScreen> {
     final pages = [
       Navigator(
         key: _homeNavKey,
-        onGenerateRoute: (_) => MaterialPageRoute(
+        onGenerateRoute: (_) => appPageRoute(
           builder: (_) => const HomeScreen(),
         ),
       ),
       Navigator(
         key: _serversNavKey,
-        onGenerateRoute: (_) => MaterialPageRoute(
+        onGenerateRoute: (_) => appPageRoute(
           builder: (_) => const ServersScreen(),
         ),
       ),
