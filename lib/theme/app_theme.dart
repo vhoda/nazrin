@@ -1,0 +1,53 @@
+import 'package:google_fonts/google_fonts.dart';
+import 'package:material_expressive/material_expressive.dart';
+import 'package:material_ui/material_ui.dart';
+
+class AppTheme {
+  static const seed = Color(0xFF6E56CF);
+  static const nowPlayingAmber = Color(0xFFFFB454);
+
+  static ExpressiveThemeData buildExpressive() {
+    final fontFamily = GoogleFonts.outfit().fontFamily;
+    final base = ExpressiveThemeData.fromSeed(
+      seedColor: seed,
+      shapeType: ExpressiveShapeType.organic,
+      vibrancy: 0.22,
+      vibrantDarkMode: true,
+      fontFamily: fontFamily,
+    );
+
+    final dark = base.materialDarkTheme.copyWith(
+      scaffoldBackgroundColor: const Color(0xFF121018),
+      appBarTheme: AppBarTheme(
+        backgroundColor: Colors.transparent,
+        elevation: 0,
+        scrolledUnderElevation: 0,
+        centerTitle: false,
+        titleTextStyle: TextStyle(
+          fontFamily: fontFamily,
+          fontWeight: FontWeight.w700,
+          fontSize: 20,
+          color: base.materialDarkTheme.colorScheme.onSurface,
+        ),
+      ),
+      navigationBarTheme: NavigationBarThemeData(
+        backgroundColor: const Color(0xEE1C1828),
+        indicatorColor: seed.withValues(alpha: 0.28),
+      ),
+    );
+
+    return ExpressiveThemeData(
+      colors: base.colors,
+      typography: base.typography,
+      spacing: base.spacing,
+      radius: base.radius,
+      elevation: base.elevation,
+      motion: base.motion,
+      opacity: base.opacity,
+      state: base.state,
+      shape: base.shape,
+      materialTheme: ExpressiveComponentThemes.apply(base.materialTheme),
+      materialDarkTheme: ExpressiveComponentThemes.apply(dark),
+    );
+  }
+}
