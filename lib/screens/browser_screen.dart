@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 import 'package:uuid/uuid.dart';
 
+import '../l10n/app_strings.dart';
 import '../models/remote_entry.dart';
 import '../models/server_config.dart';
 import '../models/track_item.dart';
@@ -9,6 +10,7 @@ import '../services/audio_extensions.dart';
 import '../services/player_controller.dart';
 import '../state/app_state.dart';
 import '../widgets/inset_group.dart';
+import '../widgets/top_toast.dart';
 
 class BrowserScreen extends StatefulWidget {
   const BrowserScreen({super.key, required this.server});
@@ -97,10 +99,16 @@ class _BrowserScreenState extends State<BrowserScreen> {
           album: fileNameOf(_path).isEmpty ? null : fileNameOf(_path),
         ),
     ];
-    await context.read<PlayerController>().playTracks(
-          tracks,
-          startIndex: start < 0 ? 0 : start,
-        );
+    try {
+      await context.read<PlayerController>().playTracks(
+            tracks,
+            startIndex: start < 0 ? 0 : start,
+          );
+    } catch (error) {
+      if (mounted) {
+        TopToast.show(context, message: '$error');
+      }
+    }
   }
 
   Future<bool> _onWillPop() async {
@@ -126,8 +134,9 @@ class _BrowserScreenState extends State<BrowserScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final s = AppStrings.of(context);
     final title = widget.server.isSmb && (_share == null || _share!.isEmpty)
-        ? 'Shares'
+        ? s.shares
         : (_path.isEmpty ? (_share ?? widget.server.name) : fileNameOf(_path));
 
     return PopScope(
@@ -162,7 +171,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
                           const SizedBox(height: 12),
                           FilledButton(
                             onPressed: _load,
-                            child: const Text('Reintentar'),
+                            child: Text(s.retry),
                           ),
                         ],
                       ),
@@ -191,7 +200,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
                                 InsetTile(
                                   title: entry.name,
                                   subtitle: entry.isDirectory
-                                      ? 'Carpeta'
+                                      ? s.folder
                                       : _sizeLabel(entry.size),
                                   leading: Icon(
                                     entry.isDirectory

@@ -1,8 +1,10 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
+import '../l10n/app_strings.dart';
 import '../models/server_config.dart';
 import '../state/app_state.dart';
+import '../widgets/top_toast.dart';
 
 class ServerEditorScreen extends StatefulWidget {
   const ServerEditorScreen({super.key, this.existing});
@@ -25,7 +27,6 @@ class _ServerEditorScreenState extends State<ServerEditorScreen> {
   late ServerProtocol _protocol;
   bool _testing = false;
   bool _saving = false;
-  String? _status;
 
   @override
   void initState() {
@@ -76,22 +77,26 @@ class _ServerEditorScreenState extends State<ServerEditorScreen> {
 
   Future<void> _test() async {
     if (!_formKey.currentState!.validate()) return;
-    setState(() {
-      _testing = true;
-      _status = 'Probando conexión…';
-    });
+    final s = AppStrings.of(context);
+    setState(() => _testing = true);
+    TopToast.show(context, message: s.testingConnection, isError: false);
     try {
       await context.read<AppState>().testServer(_draft(), _password.text);
-      setState(() => _status = 'Conexión correcta');
+      if (mounted) {
+        TopToast.show(context, message: s.connectionOk, isError: false);
+      }
     } catch (error) {
-      setState(() => _status = 'Error: $error');
+      if (mounted) {
+        TopToast.show(context, message: '$error');
+      }
     } finally {
-      setState(() => _testing = false);
+      if (mounted) setState(() => _testing = false);
     }
   }
 
   Future<void> _save() async {
     if (!_formKey.currentState!.validate()) return;
+    final s = AppStrings.of(context);
     setState(() => _saving = true);
     try {
       final draft = _draft();
@@ -108,7 +113,9 @@ class _ServerEditorScreenState extends State<ServerEditorScreen> {
           );
       if (mounted) Navigator.of(context).pop(true);
     } catch (error) {
-      setState(() => _status = 'No se pudo guardar: $error');
+      if (mounted) {
+        TopToast.show(context, message: '${s.saveFailed}: $error');
+      }
     } finally {
       if (mounted) setState(() => _saving = false);
     }
@@ -116,9 +123,10 @@ class _ServerEditorScreenState extends State<ServerEditorScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final s = AppStrings.of(context);
     return Scaffold(
       appBar: AppBar(
-        title: Text(widget.existing == null ? 'Nuevo servidor' : 'Editar servidor'),
+        title: Text(widget.existing == null ? s.newServer : s.editServer),
         actions: [
           TextButton(
             onPressed: _saving ? null : _save,
@@ -128,7 +136,7 @@ class _ServerEditorScreenState extends State<ServerEditorScreen> {
                     height: 18,
                     child: CircularProgressIndicator(strokeWidth: 2),
                   )
-                : const Text('Guardar'),
+                : Text(s.save),
           ),
         ],
       ),
@@ -140,7 +148,7 @@ class _ServerEditorScreenState extends State<ServerEditorScreen> {
             DropdownButtonFormField<ServerProtocol>(
               // ignore: deprecated_member_use
               value: _protocol,
-              decoration: const InputDecoration(labelText: 'Protocolo'),
+              decoration: InputDecoration(labelText: s.protocol),
               items: [
                 for (final protocol in ServerProtocol.values)
                   DropdownMenuItem(
@@ -159,43 +167,43 @@ class _ServerEditorScreenState extends State<ServerEditorScreen> {
             const SizedBox(height: 12),
             TextFormField(
               controller: _name,
-              decoration: const InputDecoration(labelText: 'Nombre'),
+              decoration: InputDecoration(labelText: s.name),
             ),
             const SizedBox(height: 12),
             TextFormField(
               controller: _host,
-              decoration: const InputDecoration(
-                labelText: 'Host o IP',
+              decoration: InputDecoration(
+                labelText: s.hostOrIp,
                 hintText: '192.168.1.10',
               ),
               validator: (value) =>
-                  value == null || value.trim().isEmpty ? 'Obligatorio' : null,
+                  value == null || value.trim().isEmpty ? s.required : null,
             ),
             const SizedBox(height: 12),
             TextFormField(
               controller: _port,
               keyboardType: TextInputType.number,
-              decoration: const InputDecoration(labelText: 'Puerto'),
+              decoration: InputDecoration(labelText: s.port),
               validator: (value) =>
-                  int.tryParse(value ?? '') == null ? 'Puerto inválido' : null,
+                  int.tryParse(value ?? '') == null ? s.invalidPort : null,
             ),
             const SizedBox(height: 12),
             TextFormField(
               controller: _username,
-              decoration: const InputDecoration(labelText: 'Usuario'),
+              decoration: InputDecoration(labelText: s.username),
             ),
             const SizedBox(height: 12),
             TextFormField(
               controller: _password,
               obscureText: true,
-              decoration: const InputDecoration(labelText: 'Contraseña'),
+              decoration: InputDecoration(labelText: s.password),
             ),
             if (_protocol == ServerProtocol.smb) ...[
               const SizedBox(height: 12),
               TextFormField(
                 controller: _share,
-                decoration: const InputDecoration(
-                  labelText: 'Share (opcional)',
+                decoration: InputDecoration(
+                  labelText: s.shareOptional,
                   hintText: 'Music',
                 ),
               ),
@@ -203,9 +211,7 @@ class _ServerEditorScreenState extends State<ServerEditorScreen> {
             const SizedBox(height: 12),
             TextFormField(
               controller: _path,
-              decoration: const InputDecoration(
-                labelText: 'Ruta inicial (opcional)',
-              ),
+              decoration: InputDecoration(labelText: s.initialPathOptional),
             ),
             const SizedBox(height: 20),
             FilledButton.tonalIcon(
@@ -217,12 +223,8 @@ class _ServerEditorScreenState extends State<ServerEditorScreen> {
                       child: CircularProgressIndicator(strokeWidth: 2),
                     )
                   : const Icon(Icons.wifi_tethering_rounded),
-              label: const Text('Probar conexión'),
+              label: Text(s.testConnection),
             ),
-            if (_status != null) ...[
-              const SizedBox(height: 12),
-              Text(_status!),
-            ],
           ],
         ),
       ),

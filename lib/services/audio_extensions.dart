@@ -1,22 +1,16 @@
 const audioExtensions = <String>{
-  'mp3',
-  'flac',
-  'm4a',
-  'aac',
-  'alac',
-  'wav',
-  'aiff',
-  'aif',
-  'ogg',
-  'opus',
-  'wma',
-  'ape',
-  'wv',
-  'dsf',
-  'dff',
-  'mka',
-  'mp2',
-  'mp4',
+  // Common
+  'mp3', 'flac', 'm4a', 'aac', 'alac', 'wav', 'aiff', 'aif', 'ogg', 'opus',
+  'wma', 'ape', 'wv', 'dsf', 'dff', 'mka', 'mp2', 'mp4', 'tak', 'tta', 'ofr',
+  // OpenMPT / tracker modules
+  'mod', 'xm', 'it', 's3m', 'mptm', 'stm', 'st26', 'mtm', 'umx', 'mo3', 'oxm',
+  '669', 'amf', 'ams', 'dbm', 'dmf', 'dsm', 'far', 'gdm', 'imf', 'j2b', 'mdl',
+  'med', 'mt2', 'okt', 'psm', 'ptm', 'ult', 'wow', 'plm', 'pt36', 'sfx', 'sfx2',
+  'stk', 'stx', 'stp', 'symmod', 'xmf', 'ice', 'nst', 'digi', 'dtm', 'fmt',
+  'fst', 'gt2', 'gtk', 'mms', 'mus', 'rtm', 'tcb', 'c67', 'dsym',
+  // Game / chip (best-effort depending on FFmpeg build)
+  'vgm', 'vgz', 'gym', 'nsf', 'nsfe', 'spc', 'gbs', 'ay', 'sap', 'hes', 'kss',
+  'sid', 'mid', 'midi', 'rmi',
 };
 
 const coverNames = <String>{
@@ -42,6 +36,15 @@ String extensionOf(String name) {
 
 bool isAudioFile(String name) => audioExtensions.contains(extensionOf(name));
 
+bool isModuleFile(String name) {
+  const modules = {
+    'mod', 'xm', 'it', 's3m', 'mptm', 'stm', 'mtm', 'umx', 'mo3', 'oxm', '669',
+    'amf', 'ams', 'dbm', 'dmf', 'dsm', 'far', 'gdm', 'imf', 'j2b', 'mdl', 'med',
+    'mt2', 'okt', 'psm', 'ptm', 'ult', 'wow',
+  };
+  return modules.contains(extensionOf(name));
+}
+
 bool isCoverFile(String name) => coverNames.contains(name.toLowerCase());
 
 String titleFromFileName(String name) {
@@ -54,7 +57,8 @@ String joinRemotePath(String parent, String child) {
   if (parent.isEmpty || parent == '/' || parent == '\\') {
     return child.replaceAll('\\', '/');
   }
-  final normalized = parent.replaceAll('\\', '/').replaceAll(RegExp(r'/+$'), '');
+  final normalized =
+      parent.replaceAll('\\', '/').replaceAll(RegExp(r'/+$'), '');
   return '$normalized/${child.replaceAll('\\', '/')}';
 }
 

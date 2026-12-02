@@ -30,10 +30,10 @@ jobs:
           cd build/ios/iphoneos
           mkdir -p Payload
           cp -r Runner.app Payload/
-          zip -r AuraPlayer.ipa Payload
+          zip -r Nazrin.ipa Payload
 
       - name: Upload IPA
         uses: actions/upload-artifact@v4
         with:
-          name: AuraPlayer-ipa
-          path: build/ios/iphoneos/AuraPlayer.ipa
+          name: Nazrin-ipa
+          path: build/ios/iphoneos/Nazrin.ipa

@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
+import '../l10n/app_strings.dart';
 import '../services/player_controller.dart';
 import '../theme/app_theme.dart';
 import '../widgets/inset_group.dart';
@@ -11,10 +12,11 @@ class QueueScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final player = context.watch<PlayerController>();
+    final s = AppStrings.of(context);
     return Scaffold(
-      appBar: AppBar(title: const Text('Cola')),
+      appBar: AppBar(title: Text(s.queue)),
       body: player.queue.isEmpty
-          ? const Center(child: Text('La cola está vacía'))
+          ? Center(child: Text(s.emptyQueue))
           : ListView(
               children: [
                 InsetGroup(
@@ -22,7 +24,10 @@ class QueueScreen extends StatelessWidget {
                     for (var i = 0; i < player.queue.length; i++)
                       InsetTile(
                         title: player.queue[i].title,
-                        subtitle: player.queue[i].displayArtist,
+                        subtitle: player.queue[i].artist?.trim().isNotEmpty ==
+                                true
+                            ? player.queue[i].artist!
+                            : s.unknownArtist,
                         leading: Icon(
                           Icons.music_note_rounded,
                           color: i == player.index

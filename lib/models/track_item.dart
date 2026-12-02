@@ -26,10 +26,10 @@ class TrackItem {
   final int? durationMs;
 
   String get displayArtist =>
-      (artist == null || artist!.trim().isEmpty) ? 'Desconocido' : artist!;
+      (artist == null || artist!.trim().isEmpty) ? '' : artist!.trim();
 
   String get displayAlbum =>
-      (album == null || album!.trim().isEmpty) ? 'Sin álbum' : album!;
+      (album == null || album!.trim().isEmpty) ? '' : album!.trim();
 
   TrackItem copyWith({
     String? title,

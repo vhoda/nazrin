@@ -1,34 +1,42 @@
 import 'dart:async';
 import 'dart:typed_data';
 
-import 'package:mpv_audio_kit/mpv_audio_kit.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:mpv_audio_kit/mpv_audio_kit.dart';
 
 import '../data/history_repository.dart';
 import '../data/server_repository.dart';
 import '../models/playback_event.dart';
 import '../models/track_item.dart';
+import '../services/audio_extensions.dart';
 import 'ftp_range_proxy.dart';
 import 'media_uri_builder.dart';
+import 'queue_prefetch_service.dart';
+
+typedef PlayerErrorCallback = void Function(String message);
 
 class PlayerController extends ChangeNotifier {
   PlayerController({
     ServerRepository? servers,
     HistoryRepository? history,
     FtpRangeProxy? proxy,
+    QueuePrefetchService? prefetch,
   })  : _servers = servers ?? ServerRepository(),
         _history = history ?? HistoryRepository(),
-        _proxy = proxy ?? FtpRangeProxy() {
+        _proxy = proxy ?? FtpRangeProxy(),
+        _prefetch = prefetch ?? QueuePrefetchService() {
     _uriBuilder = MediaUriBuilder(_proxy);
   }
 
   final ServerRepository _servers;
   final HistoryRepository _history;
   final FtpRangeProxy _proxy;
+  final QueuePrefetchService _prefetch;
   late final MediaUriBuilder _uriBuilder;
 
   Player? _player;
   final List<StreamSubscription<dynamic>> _subs = [];
+  PlayerErrorCallback? onUserError;
 
   List<TrackItem> queue = [];
   int index = -1;
@@ -41,15 +49,43 @@ class PlayerController extends ChangeNotifier {
   Uint8List? coverBytes;
   String? errorMessage;
   Map<String, String> metadata = {};
+  String? fileFormat;
+  double? audioBitrate;
+  int? sampleRate;
+  TrackItem? lastPlayed;
 
   TrackItem? get current =>
       index >= 0 && index < queue.length ? queue[index] : null;
+
+  TrackItem? get footerTrack => current ?? lastPlayed;
+
+  bool get showFooter => footerTrack != null;
 
   Future<void> initialize() async {
     if (_player != null) return;
     await _proxy.ensureStarted();
     _player = Player();
+    _player!.setLogLevel(LogLevel.warn);
     await _player!.setMediaSession(const MediaSession());
+    await _player!.setPrefetchPlaylist(true);
+    await _player!.setCache(
+      const CacheSettings(
+        mode: Cache.yes,
+        secs: Duration(seconds: 90),
+        onDisk: true,
+        pause: true,
+        pauseWait: Duration(seconds: 1),
+        pauseInitial: true,
+      ),
+    );
+    await _player!.setDemuxer(
+      const DemuxerSettings(
+        maxBytes: 64 * 1024 * 1024,
+        maxBackBytes: 16 * 1024 * 1024,
+        readahead: Duration(seconds: 12),
+      ),
+    );
+
     _subs.addAll([
       _player!.stream.playWhenReady.listen((value) {
         playing = value;
@@ -83,20 +119,60 @@ class PlayerController extends ChangeNotifier {
         coverBytes = art?.bytes;
         notifyListeners();
       }),
+      _player!.stream.fileFormat.listen((value) {
+        fileFormat = value.isEmpty ? null : value;
+        notifyListeners();
+      }),
+      _player!.stream.audioBitrate.listen((value) {
+        audioBitrate = value;
+        notifyListeners();
+      }),
+      _player!.stream.audioSampleRate.listen((value) {
+        sampleRate = value == 0 ? null : value;
+        notifyListeners();
+      }),
       _player!.stream.playlist.listen((playlist) {
         if (playlist.index != index &&
             playlist.index >= 0 &&
             playlist.index < queue.length) {
           _commitHistory();
           index = playlist.index;
+          lastPlayed = queue[index];
+          coverBytes = null;
+          unawaited(_prefetchAround());
           notifyListeners();
         }
       }),
       _player!.stream.error.listen((error) {
-        errorMessage = error.toString();
+        final text = error.toString();
+        if (_isBenignNetworkNoise(text)) return;
+        errorMessage = text;
+        onUserError?.call(text);
         notifyListeners();
       }),
+      _player!.stream.log.listen((entry) {
+        final text = '${entry.prefix} ${entry.text}'.toLowerCase();
+        if (_isBenignNetworkNoise(text)) return;
+        if (entry.level == LogLevel.error || entry.level == LogLevel.fatal) {
+          // Keep UI free of raw ffmpeg spam unless playback actually fails.
+        }
+      }),
     ]);
+  }
+
+  bool _isBenignNetworkNoise(String text) {
+    final lower = text.toLowerCase();
+    if (lower.contains('smb2') &&
+        (lower.contains('pollhup') ||
+            lower.contains('connection failed') ||
+            lower.contains('socket error') ||
+            lower.contains('service'))) {
+      return true;
+    }
+    if (lower.contains('logerror') && lower.contains('ffmpeg')) {
+      return true;
+    }
+    return false;
   }
 
   Future<void> playTracks(List<TrackItem> tracks, {int startIndex = 0}) async {
@@ -105,38 +181,67 @@ class PlayerController extends ChangeNotifier {
     _commitHistory();
     queue = List.of(tracks);
     index = startIndex.clamp(0, queue.length - 1);
+    lastPlayed = queue[index];
     coverBytes = null;
     metadata = {};
     errorMessage = null;
+    fileFormat = null;
+    audioBitrate = null;
+    sampleRate = null;
     notifyListeners();
 
     final medias = <Media>[];
     for (final track in queue) {
-      final server = await _servers.getServer(track.serverId);
-      if (server == null) {
-        throw StateError('Servidor no encontrado para ${track.title}');
-      }
-      final password = await _servers.passwordFor(server.id);
-      final uri = await _uriBuilder.build(
-        server: server,
-        password: password,
-        track: track,
-      );
-      medias.add(
-        Media(
-          uri.toString(),
-          extras: {
-            'title': track.title,
-            'artist': track.displayArtist,
-            'album': track.displayAlbum,
-            'trackId': track.id,
-          },
-        ),
-      );
+      medias.add(await _mediaFor(track));
     }
 
     await _player!.openAll(medias, index: index, play: true);
+    unawaited(_prefetchAround());
     notifyListeners();
+  }
+
+  Future<Media> _mediaFor(TrackItem track) async {
+    final cached = await _prefetch.localUriFor(track);
+    final server = await _servers.getServer(track.serverId);
+    if (server == null) {
+      throw StateError('server missing');
+    }
+    final password = await _servers.passwordFor(server.id);
+    final uri = cached ??
+        await _uriBuilder.build(
+          server: server,
+          password: password,
+          track: track,
+        );
+
+    final extras = <String, Object?>{
+      'title': track.title,
+      'trackId': track.id,
+      'path': track.path,
+      'ext': extensionOf(track.path),
+      if (track.artist?.trim().isNotEmpty == true) 'artist': track.artist!.trim(),
+      if (track.album?.trim().isNotEmpty == true) 'album': track.album!.trim(),
+    };
+
+    final isModule = isModuleFile(track.path);
+    return Media(
+      uri.toString(),
+      extras: extras,
+      demuxerLavfOptions: isModule
+          ? const {
+              'probesize': '32M',
+              'analyzeduration': '30M',
+            }
+          : null,
+    );
+  }
+
+  Future<void> _prefetchAround() {
+    return _prefetch.prefetchUpcoming(
+      queue: queue,
+      currentIndex: index,
+      count: 2,
+    );
   }
 
   Future<void> playPause() async {
@@ -184,25 +289,76 @@ class PlayerController extends ChangeNotifier {
     await playTracks(queue, startIndex: newIndex);
   }
 
+  void restoreLastPlayed(TrackItem? track) {
+    if (track == null || current != null) return;
+    lastPlayed = track;
+    notifyListeners();
+  }
+
+  String _meta(String key) {
+    for (final entry in metadata.entries) {
+      if (entry.key.toLowerCase() == key.toLowerCase()) {
+        final value = entry.value.trim();
+        if (value.isNotEmpty) return value;
+      }
+    }
+    return '';
+  }
+
   String get displayTitle {
-    final track = current;
-    return metadata['title'] ??
-        metadata['media-title'] ??
-        track?.title ??
-        'Nada en reproducción';
+    final track = current ?? lastPlayed;
+    final meta = _meta('title');
+    if (meta.isNotEmpty && meta != track?.path) return meta;
+    final mediaTitle = _meta('media-title');
+    if (mediaTitle.isNotEmpty && mediaTitle != track?.path) return mediaTitle;
+    return track?.title ?? '';
   }
 
   String get displayArtist {
-    final track = current;
-    return metadata['artist'] ?? track?.displayArtist ?? '';
+    final track = current ?? lastPlayed;
+    for (final key in ['artist', 'album_artist', 'albumartist', 'composer']) {
+      final value = _meta(key);
+      if (value.isNotEmpty) return value;
+    }
+    final fromTrack = track?.artist?.trim();
+    if (fromTrack != null && fromTrack.isNotEmpty) return fromTrack;
+    return '';
   }
 
   String get displayAlbum {
-    final track = current;
-    return metadata['album'] ?? track?.displayAlbum ?? '';
+    final track = current ?? lastPlayed;
+    final meta = _meta('album');
+    if (meta.isNotEmpty) return meta;
+    final fromTrack = track?.album?.trim();
+    if (fromTrack != null && fromTrack.isNotEmpty) return fromTrack;
+    return '';
   }
 
-  DateTime? _historyStartedAt;
+  String get displayFormat {
+    final ext = extensionOf((current ?? lastPlayed)?.path ?? '');
+    return fileFormat?.toUpperCase() ??
+        (ext.isEmpty ? '' : ext.toUpperCase());
+  }
+
+  String get displayDetails {
+    final parts = <String>[];
+    if (displayFormat.isNotEmpty) parts.add(displayFormat);
+    if (sampleRate != null) {
+      final khz = sampleRate! >= 1000
+          ? '${(sampleRate! / 1000).toStringAsFixed(sampleRate! % 1000 == 0 ? 0 : 1)} kHz'
+          : '$sampleRate Hz';
+      parts.add(khz);
+    }
+    if (audioBitrate != null && audioBitrate! > 0) {
+      parts.add('${audioBitrate!.round()} kbps');
+    }
+    final path = (current ?? lastPlayed)?.path;
+    if (path != null && path.isNotEmpty) {
+      parts.add(fileNameOf(path));
+    }
+    return parts.join(' · ');
+  }
+
   Duration _listened = Duration.zero;
   Duration _lastPosition = Duration.zero;
 
@@ -215,16 +371,15 @@ class PlayerController extends ChangeNotifier {
     _lastPosition = Duration.zero;
     final listenedMs = _listened.inMilliseconds;
     _listened = Duration.zero;
-    _historyStartedAt = DateTime.now();
     if (listenedMs < 5000) return;
     unawaited(
       _history.record(
         PlaybackEvent(
           serverId: track.serverId,
           trackPath: track.path,
-          title: displayTitle,
-          artist: displayArtist,
-          album: displayAlbum,
+          title: displayTitle.isEmpty ? track.title : displayTitle,
+          artist: displayArtist.isEmpty ? track.artist : displayArtist,
+          album: displayAlbum.isEmpty ? track.album : displayAlbum,
           listenedMs: listenedMs,
           playedAt: DateTime.now(),
         ),
@@ -234,13 +389,9 @@ class PlayerController extends ChangeNotifier {
 
   @override
   void notifyListeners() {
-    final track = current;
-    if (track != null) {
-      _historyStartedAt ??= DateTime.now();
-      if (position >= _lastPosition) {
-        // accumulate continuously via commit boundaries
-      }
+    if (current != null) {
       _lastPosition = position;
+      lastPlayed = current;
     }
     super.notifyListeners();
   }
@@ -253,6 +404,7 @@ class PlayerController extends ChangeNotifier {
     }
     unawaited(_player?.dispose() ?? Future.value());
     unawaited(_proxy.dispose());
+    unawaited(_prefetch.clear());
     super.dispose();
   }
 }

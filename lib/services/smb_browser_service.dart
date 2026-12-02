@@ -79,7 +79,7 @@ class SmbBrowserService {
     if (server.share == null || server.share!.isEmpty) {
       final shares = await listShares(server: server, password: password);
       if (shares.isEmpty) {
-        throw StateError('No se encontraron carpetas compartidas.');
+        throw StateError('No shared folders found');
       }
       return;
     }

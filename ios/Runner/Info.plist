@@ -7,9 +7,9 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>$(DEVELOPMENT_LANGUAGE)</string>
 	<key>CFBundleDisplayName</key>
-	<string>Aura Player</string>
+	<string>Nazrin</string>
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Aura Player necesita la red local para conectar a tus servidores SMB y FTP.</string>
+	<string>Nazrin necesita la red local para conectar a tus servidores SMB y FTP.</string>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_smb._tcp</string>
@@ -32,7 +32,7 @@
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>iosplayer</string>
+	<string>Nazrin</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>

@@ -4,10 +4,12 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
-import '../screens/now_playing_screen.dart';
+import '../l10n/app_strings.dart';
 import '../services/player_controller.dart';
 import '../theme/app_theme.dart';
+import 'animated_metadata.dart';
 import 'cover_placeholder.dart';
+import 'player_route.dart';
 
 class MiniPlayer extends StatelessWidget {
   const MiniPlayer({super.key});
@@ -15,10 +17,15 @@ class MiniPlayer extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final player = context.watch<PlayerController>();
-    final track = player.current;
+    final track = player.footerTrack;
     if (track == null) return const SizedBox.shrink();
 
+    final s = AppStrings.of(context);
     final scheme = Theme.of(context).colorScheme;
+    final artist = player.displayArtist.isEmpty
+        ? s.unknownArtist
+        : player.displayArtist;
+
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
       child: ClipRRect(
@@ -28,43 +35,46 @@ class MiniPlayer extends StatelessWidget {
           child: Material(
             color: scheme.surfaceContainerHighest.withValues(alpha: 0.72),
             child: InkWell(
-              onTap: () {
-                Navigator.of(context).push(
-                  PageRouteBuilder(
-                    opaque: false,
-                    pageBuilder: (_, animation, _) => FadeTransition(
-                      opacity: animation,
-                      child: const NowPlayingScreen(),
-                    ),
-                  ),
-                );
-              },
+              onTap: () => openNowPlaying(context),
               child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 10,
+                ),
                 child: Row(
                   children: [
-                    CoverArtView(bytes: player.coverBytes, size: 48),
+                    Hero(
+                      tag: 'nazrin-cover',
+                      child: CoverArtView(
+                        bytes: player.coverBytes,
+                        size: 48,
+                      ),
+                    ),
                     const SizedBox(width: 12),
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Text(
-                            player.displayTitle,
+                          AnimatedMetadataText(
+                            text: player.displayTitle.isEmpty
+                                ? track.title
+                                : player.displayTitle,
+                            textAlign: TextAlign.start,
                             maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                                  fontWeight: FontWeight.w700,
-                                ),
+                            style: Theme.of(context)
+                                .textTheme
+                                .titleSmall
+                                ?.copyWith(fontWeight: FontWeight.w700),
                           ),
-                          Text(
-                            player.displayArtist,
+                          AnimatedMetadataText(
+                            text: artist,
+                            textAlign: TextAlign.start,
                             maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                                  color: scheme.onSurfaceVariant,
-                                ),
+                            style: Theme.of(context)
+                                .textTheme
+                                .bodySmall
+                                ?.copyWith(color: scheme.onSurfaceVariant),
                           ),
                         ],
                       ),

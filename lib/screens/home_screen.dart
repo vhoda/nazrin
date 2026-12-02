@@ -2,6 +2,7 @@ import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
+import '../l10n/app_strings.dart';
 import '../models/playback_event.dart';
 import '../models/server_config.dart';
 import '../state/app_state.dart';
@@ -17,46 +18,25 @@ class HomeScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final state = context.watch<AppState>();
+    final s = AppStrings.of(context);
     final scheme = Theme.of(context).colorScheme;
 
     return CustomScrollView(
       slivers: [
-        SliverToBoxAdapter(
-          child: SafeArea(
-            bottom: false,
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const LargeTitle('Aura'),
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 20),
-                  child: Text(
-                    'Tu biblioteca remota, con codecs de verdad.',
-                    style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                          color: scheme.onSurfaceVariant,
-                        ),
-                  ),
-                ),
-                const SizedBox(height: 12),
-              ],
-            ),
-          ),
-        ),
+        ContenedorHero(s: s, scheme: scheme),
         if (state.loading)
           const SliverFillRemaining(
             child: Center(child: CircularProgressIndicator()),
           )
         else ...[
-          const SliverToBoxAdapter(
-            child: _SectionHeader(title: 'Servidores'),
-          ),
+          SliverToBoxAdapter(child: _SectionHeader(title: s.servers)),
           SliverToBoxAdapter(
             child: InsetGroup(
               children: [
                 if (state.servers.isEmpty)
                   InsetTile(
-                    title: 'Agregar un servidor',
-                    subtitle: 'SMB, FTP, FTPS o SFTP',
+                    title: s.addServer,
+                    subtitle: s.addServerHint,
                     leading: CircleAvatar(
                       backgroundColor: scheme.primaryContainer,
                       child: Icon(Icons.add, color: scheme.onPrimaryContainer),
@@ -80,17 +60,17 @@ class HomeScreen extends StatelessWidget {
               ],
             ),
           ),
-          const SliverToBoxAdapter(
-            child: _SectionHeader(title: 'Seguir escuchando'),
+          SliverToBoxAdapter(
+            child: _SectionHeader(title: s.continueListening),
           ),
           SliverToBoxAdapter(
             child: state.continueListening.isEmpty
-                ? const InsetGroup(
+                ? InsetGroup(
                     children: [
                       InsetTile(
-                        title: 'Todavía no hay historial',
-                        subtitle: 'Cuando reproduzcas, aparecerá aquí',
-                        leading: Icon(Icons.headphones_rounded),
+                        title: s.noHistoryYet,
+                        subtitle: s.noHistoryHint,
+                        leading: const Icon(Icons.headphones_rounded),
                         trailing: null,
                       ),
                     ],
@@ -105,13 +85,14 @@ class HomeScreen extends StatelessWidget {
                       itemBuilder: (context, index) {
                         return _ContinueCard(
                           event: state.continueListening[index],
+                          unknownArtist: s.unknownArtist,
                         );
                       },
                     ),
                   ),
           ),
-          const ContenedorRecientes(),
-          const SliverToBoxAdapter(child: SizedBox(height: 120)),
+          ContenedorRecientes(s: s),
+          const ContenedorEspacioFinal(),
         ],
       ],
     );
@@ -145,24 +126,87 @@ class HomeScreen extends StatelessWidget {
   }
 }
 
+class ContenedorHero extends StatelessWidget {
+  const ContenedorHero({super.key, required this.s, required this.scheme});
+
+  final AppStrings s;
+  final ColorScheme scheme;
+
+  @override
+  Widget build(BuildContext context) {
+    return ContenedorSafe(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          LargeTitle(s.appName),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 20),
+            child: Text(
+              s.tagline,
+              style: Theme.of(context).textTheme.bodyLarge?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                  ),
+            ),
+          ),
+          const SizedBox(height: 12),
+        ],
+      ),
+    );
+  }
+}
+
+class ContenedorSafe extends StatelessWidget {
+  const ContenedorSafe({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return SliverToBoxAdapter(
+      child: SafeArea(bottom: false, child: child),
+    );
+  }
+}
+
+class ContenedorEspacioFinal extends StatelessWidget {
+  const ContenedorEspacioFinal({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return const ContenedorEspacio();
+  }
+}
+
+class ContenedorEspacio extends StatelessWidget {
+  const ContenedorEspacio({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return const SliverToBoxAdapter(child: SizedBox(height: 120));
+  }
+}
+
 class ContenedorRecientes extends StatelessWidget {
-  const ContenedorRecientes({super.key});
+  const ContenedorRecientes({super.key, required this.s});
+
+  final AppStrings s;
 
   @override
   Widget build(BuildContext context) {
     final state = context.watch<AppState>();
+    final locale = Localizations.localeOf(context).toString();
     return SliverToBoxAdapter(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          const _SectionHeader(title: 'Recientes'),
+          _SectionHeader(title: s.recent),
           InsetGroup(
             children: state.recent.isEmpty
-                ? const [
+                ? [
                     InsetTile(
-                      title: 'Sin reproducciones recientes',
-                      subtitle: 'El Wrapped futuro usará estos datos',
-                      leading: Icon(Icons.history_rounded),
+                      title: s.noRecentPlays,
+                      subtitle: s.wrappedHint,
+                      leading: const Icon(Icons.history_rounded),
                       trailing: null,
                     ),
                   ]
@@ -171,13 +215,13 @@ class ContenedorRecientes extends StatelessWidget {
                       InsetTile(
                         title: event.title,
                         subtitle:
-                            '${event.artist ?? 'Desconocido'} · ${_formatDuration(event.listenedMs)}',
+                            '${event.artist ?? s.unknownArtist} · ${_formatDuration(event.listenedMs)}',
                         leading: const Icon(
                           Icons.graphic_eq_rounded,
                           color: AppTheme.nowPlayingAmber,
                         ),
                         trailing: Text(
-                          DateFormat.MMMd('es').format(event.playedAt),
+                          DateFormat.MMMd(locale).format(event.playedAt),
                           style: Theme.of(context).textTheme.labelSmall,
                         ),
                       ),
@@ -216,9 +260,13 @@ class _SectionHeader extends StatelessWidget {
 }
 
 class _ContinueCard extends StatelessWidget {
-  const _ContinueCard({required this.event});
+  const _ContinueCard({
+    required this.event,
+    required this.unknownArtist,
+  });
 
   final PlaybackEvent event;
+  final String unknownArtist;
 
   @override
   Widget build(BuildContext context) {
@@ -249,7 +297,7 @@ class _ContinueCard extends StatelessWidget {
                 ),
           ),
           Text(
-            event.artist ?? 'Desconocido',
+            event.artist ?? unknownArtist,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: Theme.of(context).textTheme.bodySmall,

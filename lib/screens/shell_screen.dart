@@ -1,5 +1,11 @@
 import 'package:material_ui/material_ui.dart';
+import 'package:provider/provider.dart';
 
+import '../l10n/app_strings.dart';
+import '../models/server_config.dart';
+import '../models/track_item.dart';
+import '../services/player_controller.dart';
+import '../state/app_state.dart';
 import '../widgets/mini_player.dart';
 import 'home_screen.dart';
 import 'servers_screen.dart';
@@ -14,9 +20,38 @@ class ShellScreen extends StatefulWidget {
 
 class _ShellScreenState extends State<ShellScreen> {
   int _index = 0;
+  bool _restoredFooter = false;
+
+  void _maybeRestoreFooter() {
+    if (_restoredFooter) return;
+    final state = context.read<AppState>();
+    if (state.loading) return;
+    _restoredFooter = true;
+    final event = state.continueListening.isNotEmpty
+        ? state.continueListening.first
+        : (state.recent.isNotEmpty ? state.recent.first : null);
+    if (event == null) return;
+    context.read<PlayerController>().restoreLastPlayed(
+          TrackItem(
+            id: 'history-${event.serverId}-${event.trackPath}',
+            serverId: event.serverId,
+            protocol: ServerProtocol.smb,
+            title: event.title,
+            path: event.trackPath,
+            artist: event.artist,
+            album: event.album,
+          ),
+        );
+  }
 
   @override
   Widget build(BuildContext context) {
+    final s = AppStrings.of(context);
+    final state = context.watch<AppState>();
+    if (!state.loading) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _maybeRestoreFooter());
+    }
+
     final pages = const [
       HomeScreen(),
       ServersScreen(),
@@ -32,21 +67,21 @@ class _ShellScreenState extends State<ShellScreen> {
           NavigationBar(
             selectedIndex: _index,
             onDestinationSelected: (value) => setState(() => _index = value),
-            destinations: const [
+            destinations: [
               NavigationDestination(
-                icon: Icon(Icons.home_outlined),
-                selectedIcon: Icon(Icons.home_rounded),
-                label: 'Inicio',
+                icon: const Icon(Icons.home_outlined),
+                selectedIcon: const Icon(Icons.home_rounded),
+                label: s.home,
               ),
               NavigationDestination(
-                icon: Icon(Icons.dns_outlined),
-                selectedIcon: Icon(Icons.dns_rounded),
-                label: 'Servidores',
+                icon: const Icon(Icons.dns_outlined),
+                selectedIcon: const Icon(Icons.dns_rounded),
+                label: s.servers,
               ),
               NavigationDestination(
-                icon: Icon(Icons.tune_outlined),
-                selectedIcon: Icon(Icons.tune_rounded),
-                label: 'Ajustes',
+                icon: const Icon(Icons.tune_outlined),
+                selectedIcon: const Icon(Icons.tune_rounded),
+                label: s.settings,
               ),
             ],
           ),

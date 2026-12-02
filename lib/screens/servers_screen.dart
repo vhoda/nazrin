@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
+import '../l10n/app_strings.dart';
 import '../models/server_config.dart';
 import '../state/app_state.dart';
 import '../widgets/inset_group.dart';
@@ -14,20 +15,21 @@ class ServersScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final state = context.watch<AppState>();
+    final s = AppStrings.of(context);
     final scheme = Theme.of(context).colorScheme;
 
     return Scaffold(
       floatingActionButton: FloatingActionButton.extended(
         onPressed: () => _edit(context),
         icon: const Icon(Icons.add_rounded),
-        label: const Text('Agregar'),
+        label: Text(s.add),
       ),
       body: CustomScrollView(
         slivers: [
-          const SliverToBoxAdapter(
+          SliverToBoxAdapter(
             child: SafeArea(
               bottom: false,
-              child: LargeTitle('Servidores'),
+              child: LargeTitle(s.servers),
             ),
           ),
           if (state.servers.isEmpty)
@@ -39,19 +41,15 @@ class ServersScreen extends StatelessWidget {
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Icon(
-                        Icons.dns_rounded,
-                        size: 56,
-                        color: scheme.primary,
-                      ),
+                      Icon(Icons.dns_rounded, size: 56, color: scheme.primary),
                       const SizedBox(height: 12),
                       Text(
-                        'Conectá tu NAS o FTP',
+                        s.connectNas,
                         style: Theme.of(context).textTheme.titleLarge,
                       ),
                       const SizedBox(height: 8),
                       Text(
-                        'SMB 2/3, FTP, FTPS y SFTP. Las contraseñas viven en el llavero del teléfono.',
+                        s.connectNasHint,
                         textAlign: TextAlign.center,
                         style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                               color: scheme.onSurfaceVariant,
@@ -90,15 +88,16 @@ class ServersScreen extends StatelessWidget {
                           if (value == 'edit') {
                             await _edit(context, server: server);
                           } else if (value == 'delete') {
-                            await state.serverRepository.deleteServer(server.id);
+                            await state.serverRepository
+                                .deleteServer(server.id);
                             await state.refresh();
                           }
                         },
-                        itemBuilder: (_) => const [
-                          PopupMenuItem(value: 'edit', child: Text('Editar')),
+                        itemBuilder: (_) => [
+                          PopupMenuItem(value: 'edit', child: Text(s.edit)),
                           PopupMenuItem(
                             value: 'delete',
-                            child: Text('Eliminar'),
+                            child: Text(s.delete),
                           ),
                         ],
                       ),
@@ -106,7 +105,7 @@ class ServersScreen extends StatelessWidget {
                 ],
               ),
             ),
-          const ContenedorEspacio(),
+          const SliverToBoxAdapter(child: SizedBox(height: 120)),
         ],
       ),
     );
@@ -130,14 +129,5 @@ class ServersScreen extends StatelessWidget {
       ServerProtocol.ftps => Icons.lock_rounded,
       ServerProtocol.ftp => Icons.cloud_rounded,
     };
-  }
-}
-
-class ContenedorEspacio extends StatelessWidget {
-  const ContenedorEspacio({super.key});
-
-  @override
-  Widget build(BuildContext context) {
-    return const SliverToBoxAdapter(child: SizedBox(height: 120));
   }
 }

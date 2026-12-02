@@ -1,31 +1,27 @@
-# Aura Player
+# Nazrin
 
-Reproductor de audio para **iOS** y **Android** con codecs amplios (FFmpeg/mpv) y acceso a bibliotecas por **SMB 2/3**, **FTP**, **FTPS** y **SFTP**.
+Remote audio player for **iOS** and **Android** with wide codecs (FFmpeg/mpv) and **SMB 2/3**, **FTP**, **FTPS**, **SFTP**.
 
-Diseño Material 3 Expressive con acentos de iOS. Pensado para instalarse en el iPhone con [SideStore](https://sidestore.io/), sin App Store.
+UI texts follow the device language: **Spanish** or **English**.
 
-## Funciones
+## Features
 
-- Reproducción de FLAC, ALAC, Opus, APE, WavPack, DSD y formatos comunes
-- Exploración de shares SMB y carpetas FTP/SFTP
-- Streaming SMB directo (`smb2://`) y proxy local con rangos para FTP/SFTP
-- Mini player con blur, cola, shuffle y repeat
-- Historial local listo para un Wrapped futuro
-- Contraseñas solo en el llavero del dispositivo
+- FLAC, ALAC, Opus, APE, WavPack, DSD and common formats
+- Tracker / OpenMPT extensions in the browser (`xm`, `it`, `s3m`, `mod`, …) and chip formats (`vgm`, …) when the bundled FFmpeg build can demux them
+- SMB streaming + FTP range proxy
+- Queue prefetch cache for the next tracks (mobile-friendly)
+- Mini player footer with open transition
+- Animated title / artist / album on track change
+- Top toast errors (noisy SMB `pollhup` logs filtered)
+- Local history ready for a future Wrapped
 
-## Desarrollo
+## Develop
 
 ```bash
 flutter pub get
 flutter run
 ```
 
-En Windows se prueba sobre Android. El IPA de iOS se genera en GitHub Actions (macOS).
+## IPA for SideStore
 
-## IPA para SideStore
-
-1. Push a `main` o dispará el workflow **iOS IPA**
-2. Descargá el artefacto `AuraPlayer-ipa`
-3. Abrilo en SideStore y firmalo con tu Apple ID
-
-Con Apple ID gratis la app caduca a los 7 días; SideStore la renueva por Wi‑Fi.
+Push to `main`/`master` or run the **iOS IPA** workflow, download the artifact, install with SideStore.

@@ -6,5 +6,5 @@ import 'app.dart';
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   MpvAudioKit.ensureInitialized();
-  runApp(const AuraApp());
+  runApp(const NazrinApp());
 }
