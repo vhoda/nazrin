@@ -22,7 +22,13 @@ class QueueScreen extends StatefulWidget {
 
 class _QueueScreenState extends State<QueueScreen> {
   final _scroll = ScrollController();
-  int? _lastScrolledIndex;
+  bool _didInitialScroll = false;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) => _scrollOnceToActive());
+  }
 
   @override
   void dispose() {
@@ -30,31 +36,24 @@ class _QueueScreenState extends State<QueueScreen> {
     super.dispose();
   }
 
-  void _scrollToActive(int index) {
-    if (_lastScrolledIndex == index) return;
-    _lastScrolledIndex = index;
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (!mounted || !_scroll.hasClients || index < 0) return;
-      const approxTile = 72.0;
-      final target = (index * approxTile).clamp(
-        0.0,
-        _scroll.position.maxScrollExtent,
-      );
-      _scroll.animateTo(
-        target,
-        duration: const Duration(milliseconds: 420),
-        curve: Curves.easeOutCubic,
-      );
-    });
+  void _scrollOnceToActive() {
+    if (_didInitialScroll || !mounted) return;
+    final player = context.read<PlayerController>();
+    final index = player.index;
+    if (!_scroll.hasClients || index < 0) return;
+    _didInitialScroll = true;
+    const approxTile = 72.0;
+    final target = (index * approxTile).clamp(
+      0.0,
+      _scroll.position.maxScrollExtent,
+    );
+    _scroll.jumpTo(target);
   }
 
   @override
   Widget build(BuildContext context) {
     final player = context.watch<PlayerController>();
     final s = AppStrings.of(context);
-    if (player.queue.isNotEmpty && player.index >= 0) {
-      _scrollToActive(player.index);
-    }
 
     return Scaffold(
       appBar: AppBar(

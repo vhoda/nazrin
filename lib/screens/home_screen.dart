@@ -9,14 +9,17 @@ import '../models/playback_event.dart';
 import '../models/server_config.dart';
 import '../services/audio_extensions.dart';
 import '../services/cover_art_service.dart';
+import '../services/player_controller.dart';
 import '../state/app_state.dart';
 import '../theme/app_theme.dart';
 import '../widgets/app_page_route.dart';
 import '../widgets/cover_placeholder.dart';
 import '../widgets/inset_group.dart';
 import '../widgets/large_title.dart';
+import '../widgets/top_toast.dart';
 import 'browser_screen.dart';
 import 'server_editor_screen.dart';
+import 'servers_screen.dart';
 
 class HomeScreen extends StatelessWidget {
   const HomeScreen({super.key});
@@ -29,43 +32,23 @@ class HomeScreen extends StatelessWidget {
 
     return CustomScrollView(
       slivers: [
-        ContenedorHero(s: s, scheme: scheme),
+          ContenedorHero(s: s, scheme: scheme),
         if (state.loading)
           const SliverFillRemaining(
             child: Center(child: CircularProgressIndicator()),
           )
         else ...[
-          SliverToBoxAdapter(child: _SectionHeader(title: s.servers)),
           SliverToBoxAdapter(
-            child: InsetGroup(
-              children: [
-                if (state.servers.isEmpty)
-                  InsetTile(
-                    title: s.addServer,
-                    subtitle: s.addServerHint,
-                    leading: CircleAvatar(
-                      backgroundColor: scheme.primaryContainer,
-                      child: Icon(Icons.add, color: scheme.onPrimaryContainer),
-                    ),
-                    onTap: () => _openEditor(context),
-                  )
-                else
-                  for (final server in state.servers.take(8))
-                    InsetTile(
-                      title: server.name,
-                      subtitle: '${server.protocol.label} · ${server.host}',
-                      leading: CircleAvatar(
-                        backgroundColor: scheme.primaryContainer,
-                        child: Icon(
-                          _iconFor(server.protocol),
-                          color: scheme.onPrimaryContainer,
-                        ),
-                      ),
-                      onTap: () => _openBrowser(context, server),
-                    ),
-              ],
+            child: _SectionHeader(
+              title: s.servers,
+              onTrailing: () {
+                Navigator.of(context).push(
+                  appPageRoute(builder: (_) => const ServersScreen()),
+                );
+              },
             ),
           ),
+          ContenedorServers(s: s, scheme: scheme, state: state),
           SliverToBoxAdapter(child: _SectionHeader(title: s.continueListening)),
           SliverToBoxAdapter(
             child: state.continueListening.isEmpty
@@ -118,13 +101,73 @@ class HomeScreen extends StatelessWidget {
         .push(appPageRoute(builder: (_) => BrowserScreen(server: server)));
   }
 
-  static IconData _iconFor(ServerProtocol protocol) {
+  static Future<void> playEvent(
+    BuildContext context,
+    PlaybackEvent event,
+  ) async {
+    try {
+      await context.read<PlayerController>().playHistoryEvent(event);
+    } catch (error) {
+      if (context.mounted) {
+        TopToast.show(context, message: '$error');
+      }
+    }
+  }
+
+  static IconData iconFor(ServerProtocol protocol) {
     return switch (protocol) {
       ServerProtocol.smb => Icons.folder_shared_rounded,
       ServerProtocol.sftp => Icons.terminal_rounded,
       ServerProtocol.ftps => Icons.lock_rounded,
       ServerProtocol.ftp => Icons.cloud_rounded,
     };
+  }
+}
+
+class ContenedorServers extends StatelessWidget {
+  const ContenedorServers({
+    super.key,
+    required this.s,
+    required this.scheme,
+    required this.state,
+  });
+
+  final AppStrings s;
+  final ColorScheme scheme;
+  final AppState state;
+
+  @override
+  Widget build(BuildContext context) {
+    return SliverToBoxAdapter(
+      child: InsetGroup(
+        children: [
+          if (state.servers.isEmpty)
+            InsetTile(
+              title: s.addServer,
+              subtitle: s.addServerHint,
+              leading: CircleAvatar(
+                backgroundColor: scheme.primaryContainer,
+                child: Icon(Icons.add, color: scheme.onPrimaryContainer),
+              ),
+              onTap: () => HomeScreen._openEditor(context),
+            )
+          else
+            for (final server in state.servers.take(8))
+              InsetTile(
+                title: server.name,
+                subtitle: '${server.protocol.label} · ${server.host}',
+                leading: CircleAvatar(
+                  backgroundColor: scheme.primaryContainer,
+                  child: Icon(
+                    HomeScreen.iconFor(server.protocol),
+                    color: scheme.onPrimaryContainer,
+                  ),
+                ),
+                onTap: () => HomeScreen._openBrowser(context, server),
+              ),
+        ],
+      ),
+    );
   }
 }
 
@@ -223,6 +266,7 @@ class ContenedorRecientes extends StatelessWidget {
                           DateFormat.MMMd(locale).format(event.playedAt),
                           style: Theme.of(context).textTheme.labelSmall,
                         ),
+                        onTap: () => HomeScreen.playEvent(context, event),
                       ),
                   ],
           ),
@@ -240,18 +284,30 @@ class ContenedorRecientes extends StatelessWidget {
 }
 
 class _SectionHeader extends StatelessWidget {
-  const _SectionHeader({required this.title});
+  const _SectionHeader({required this.title, this.onTrailing});
 
   final String title;
+  final VoidCallback? onTrailing;
 
   @override
   Widget build(BuildContext context) {
     return Padding(
       padding: const EdgeInsets.fromLTRB(20, 18, 12, 8),
-      child: Text(
-        title,
-        style: Theme.of(context).textTheme.titleLarge
-            ?.copyWith(fontWeight: FontWeight.w700),
+      child: Row(
+        children: [
+          Expanded(
+            child: Text(
+              title,
+              style: Theme.of(context).textTheme.titleLarge
+                  ?.copyWith(fontWeight: FontWeight.w700),
+            ),
+          ),
+          if (onTrailing != null)
+            IconButton(
+              onPressed: onTrailing,
+              icon: const Icon(Icons.chevron_right_rounded),
+            ),
+        ],
       ),
     );
   }
@@ -320,35 +376,42 @@ class _ContinueCardState extends State<_ContinueCard> {
     final scheme = Theme.of(context).colorScheme;
     return SizedBox(
       width: coverSize,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          CoverArtView(
-            bytes: _bytes,
-            size: coverSize,
-            borderRadius: 18,
-            fallbackColor: AppTheme.missingCover,
-            formatBadge: _loaded && _bytes == null
-                ? '.${extensionOf(widget.event.trackPath)}'
-                : null,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(18),
+          onTap: () => HomeScreen.playEvent(context, widget.event),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              CoverArtView(
+                bytes: _bytes,
+                size: coverSize,
+                borderRadius: 18,
+                fallbackColor: AppTheme.missingCover,
+                formatBadge: _loaded && _bytes == null
+                    ? '.${extensionOf(widget.event.trackPath)}'
+                    : null,
+              ),
+              const SizedBox(height: 8),
+              Text(
+                widget.event.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.titleSmall
+                    ?.copyWith(fontWeight: FontWeight.w700),
+              ),
+              Text(
+                widget.event.artist ?? widget.unknownArtist,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+              ),
+            ],
           ),
-          const SizedBox(height: 8),
-          Text(
-            widget.event.title,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: Theme.of(context).textTheme.titleSmall
-                ?.copyWith(fontWeight: FontWeight.w700),
-          ),
-          Text(
-            widget.event.artist ?? widget.unknownArtist,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                  color: scheme.onSurfaceVariant,
-                ),
-          ),
-        ],
+        ),
       ),
     );
   }

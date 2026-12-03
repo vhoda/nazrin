@@ -95,6 +95,34 @@ class AppStrings {
   String get coverArtHint => _es
       ? 'Lee cover/folder/front de la carpeta; si no hay, #19191A'
       : 'Reads cover/folder/front from the folder; else #19191A';
+  String get playerView => _es ? 'Vista del reproductor' : 'Player view';
+  String get viewArtwork => _es ? 'Original' : 'Artwork';
+  String get viewArtworkHint => _es
+      ? 'Carátula o placeholder con pill de formato'
+      : 'Cover art or format-pill placeholder';
+  String get viewOscilloscope => _es ? 'Osciloscopio' : 'Oscilloscope';
+  String get viewOscilloscopeHint => _es
+      ? 'Onda master estéreo en vivo (mix PCM)'
+      : 'Live stereo master waveform (PCM mix)';
+  String get clearCache => _es ? 'Limpiar caché' : 'Clear cache';
+  String get clearCacheHint => _es
+      ? 'Cola descargada, WAV de módulos y carátulas'
+      : 'Queue downloads, module WAVs and cover art';
+  String get cacheCleared => _es ? 'Caché limpiada' : 'Cache cleared';
+  String get clearHistory => _es ? 'Borrar historial' : 'Clear history';
+  String get clearHistoryHint => _es
+      ? 'Recientes y Seguir escuchando'
+      : 'Recent plays and Continue listening';
+  String get historyCleared => _es ? 'Historial borrado' : 'History cleared';
+  String get refreshCovers => _es ? 'Recargar carátulas' : 'Refresh covers';
+  String get refreshCoversHint => _es
+      ? 'Invalida misses y vuelve a buscar cover/folder'
+      : 'Invalidates misses and re-fetches cover/folder';
+  String get stopPlayback => _es ? 'Detener reproducción' : 'Stop playback';
+  String get stopPlaybackHint => _es
+      ? 'Limpia cola y sesión actual'
+      : 'Clears the queue and current session';
+  String get settingsStorage => _es ? 'Almacenamiento' : 'Storage';
   String get format => _es ? 'Formato' : 'Format';
   String get pathLabel => _es ? 'Ruta' : 'Path';
   String get serverNotFound => _es ? 'Servidor no encontrado' : 'Server not found';

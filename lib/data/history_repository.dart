@@ -3,7 +3,7 @@ import 'app_database.dart';
 
 class HistoryRepository {
   HistoryRepository({AppDatabase? database})
-      : _database = database ?? AppDatabase.instance;
+    : _database = database ?? AppDatabase.instance;
 
   final AppDatabase _database;
 
@@ -22,9 +22,15 @@ class HistoryRepository {
     return rows.map(PlaybackEvent.fromMap).toList();
   }
 
+  Future<void> clear() async {
+    final db = await _database.database;
+    await db.delete('playback_history');
+  }
+
   Future<List<PlaybackEvent>> continueListening({int limit = 12}) async {
     final db = await _database.database;
-    final rows = await db.rawQuery('''
+    final rows = await db.rawQuery(
+      '''
       SELECT h.*
       FROM playback_history h
       INNER JOIN (
@@ -37,7 +43,9 @@ class HistoryRepository {
        AND latest.max_played = h.played_at
       ORDER BY h.played_at DESC
       LIMIT ?
-    ''', [limit]);
+    ''',
+      [limit],
+    );
     return rows.map(PlaybackEvent.fromMap).toList();
   }
 }

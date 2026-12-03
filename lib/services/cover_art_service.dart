@@ -14,11 +14,9 @@ import 'ftp_browser_service.dart';
 
 /// Shared lightweight cover cache (memory + disk, resized).
 class CoverArtService {
-  CoverArtService({
-    ServerRepository? servers,
-    FtpBrowserService? ftp,
-  })  : _servers = servers ?? ServerRepository(),
-        _ftp = ftp ?? FtpBrowserService();
+  CoverArtService({ServerRepository? servers, FtpBrowserService? ftp})
+    : _servers = servers ?? ServerRepository(),
+      _ftp = ftp ?? FtpBrowserService();
 
   static final CoverArtService instance = CoverArtService();
 
@@ -87,6 +85,25 @@ class CoverArtService {
     }
   }
 
+  /// Clears memory + on-disk cover cache (voluntary from Settings).
+  Future<void> clearAll() async {
+    _memory.clear();
+    _nullUntil.clear();
+    _inflight.clear();
+    try {
+      final support = await getApplicationSupportDirectory();
+      final dir = Directory(p.join(support.path, 'nazrin_covers_v1'));
+      if (await dir.exists()) {
+        await dir.delete(recursive: true);
+      }
+      final tmp = await getTemporaryDirectory();
+      final scratch = Directory(p.join(tmp.path, 'nazrin_cover_scratch'));
+      if (await scratch.exists()) {
+        await scratch.delete(recursive: true);
+      }
+    } catch (_) {}
+  }
+
   Future<Uint8List?> _load({
     required String key,
     required String serverId,
@@ -131,9 +148,7 @@ class CoverArtService {
 
     for (final name in ordered) {
       final remote = joinRemotePath(folderPath, name);
-      final local = File(
-        p.join(scratch.path, '${key.hashCode.abs()}_$name'),
-      );
+      final local = File(p.join(scratch.path, '${key.hashCode.abs()}_$name'));
       try {
         if (await local.exists()) {
           await local.delete();

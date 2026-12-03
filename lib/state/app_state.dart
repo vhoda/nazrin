@@ -55,6 +55,13 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> clearHistory() async {
+    await _history.clear();
+    recent = [];
+    continueListening = [];
+    notifyListeners();
+  }
+
   Future<String> passwordFor(ServerConfig server) {
     return _servers.passwordFor(server.id);
   }

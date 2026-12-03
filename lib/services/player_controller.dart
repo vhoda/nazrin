@@ -18,6 +18,8 @@ import 'queue_prefetch_service.dart';
 
 typedef PlayerErrorCallback = void Function(String message);
 
+enum CoverVisualMode { artwork, oscilloscope }
+
 class PlayerController extends ChangeNotifier {
   PlayerController({
     ServerRepository? servers,
@@ -69,9 +71,50 @@ class PlayerController extends ChangeNotifier {
 
   double? _stableBitrate;
   Timer? _bitrateSettle;
+  CoverVisualMode coverVisualMode = CoverVisualMode.artwork;
+  int _navToken = 0;
 
   TrackItem? get current =>
       index >= 0 && index < queue.length ? queue[index] : null;
+
+  Stream<PcmFrame>? get pcmStream => _player?.stream.pcm;
+
+  void setCoverVisualMode(CoverVisualMode mode) {
+    if (coverVisualMode == mode) return;
+    coverVisualMode = mode;
+    notifyListeners();
+  }
+
+  Future<void> clearCaches() async {
+    await _prefetch.clear();
+    await ModuleTranscoder.clearAll();
+    await _covers.clearAll();
+  }
+
+  Future<void> stopAndClearQueue() async {
+    _navToken++;
+    _playGeneration++;
+    _commitHistory();
+    try {
+      await _player?.stop();
+    } catch (_) {}
+    queue = [];
+    index = -1;
+    playing = false;
+    buffering = false;
+    switchingTrack = false;
+    position = Duration.zero;
+    duration = Duration.zero;
+    metadata = {};
+    fileFormat = null;
+    audioBitrate = null;
+    _stableBitrate = null;
+    sampleRate = null;
+    coverBytes = null;
+    previousCoverBytes = null;
+    await _sessions.clear();
+    notifyListeners();
+  }
 
   TrackItem? get footerTrack => current ?? lastPlayed;
 
@@ -467,20 +510,34 @@ class PlayerController extends ChangeNotifier {
     await _player?.seek(value);
   }
 
+  bool _needsHardSkip(int from, int to) {
+    if (from < 0 || to < 0 || from >= queue.length || to >= queue.length) {
+      return true;
+    }
+    // Module WAV decode + short mpv windows race when skipping fast.
+    return isModuleFile(queue[from].path) || isModuleFile(queue[to].path);
+  }
+
   Future<void> next() async {
     if (queue.isEmpty || index < 0) return;
+    final target = index + 1;
+    if (target >= queue.length) {
+      switchingTrack = false;
+      notifyListeners();
+      return;
+    }
+    final token = ++_navToken;
     _commitHistory();
     switchingTrack = true;
     notifyListeners();
+    if (_needsHardSkip(index, target)) {
+      await playTracks(queue, startIndex: target);
+      return;
+    }
     final moved = await _player?.next(force: true) ?? false;
+    if (token != _navToken) return;
     if (!moved) {
-      // mpv playlist ended (we only keep a short ahead window).
-      if (index + 1 < queue.length) {
-        await playTracks(queue, startIndex: index + 1);
-      } else {
-        switchingTrack = false;
-        notifyListeners();
-      }
+      await playTracks(queue, startIndex: target);
     } else {
       unawaited(_ensurePlaylistAhead(_playGeneration));
     }
@@ -492,19 +549,43 @@ class PlayerController extends ChangeNotifier {
       return;
     }
     if (queue.isEmpty || index < 0) return;
+    final target = index - 1;
+    if (target < 0) {
+      switchingTrack = false;
+      notifyListeners();
+      return;
+    }
+    final token = ++_navToken;
     _commitHistory();
     switchingTrack = true;
     notifyListeners();
-    final moved = await _player?.previous(force: true) ?? false;
-    if (!moved) {
-      // No previous entry in the short mpv window — reopen from our queue.
-      if (index > 0) {
-        await playTracks(queue, startIndex: index - 1);
-      } else {
-        switchingTrack = false;
-        notifyListeners();
-      }
+    if (_needsHardSkip(index, target)) {
+      await playTracks(queue, startIndex: target);
+      return;
     }
+    final moved = await _player?.previous(force: true) ?? false;
+    if (token != _navToken) return;
+    if (!moved) {
+      await playTracks(queue, startIndex: target);
+    }
+  }
+
+  Future<void> playHistoryEvent(PlaybackEvent event) async {
+    final server = await _servers.getServer(event.serverId);
+    if (server == null) {
+      throw StateError('server missing');
+    }
+    final track = TrackItem(
+      id: '${event.serverId}:${event.trackPath}',
+      serverId: event.serverId,
+      protocol: server.protocol,
+      title: event.title,
+      path: event.trackPath,
+      artist: event.artist,
+      album: event.album,
+      share: server.share,
+    );
+    await playTracks([track], startIndex: 0);
   }
 
   Future<void> toggleShuffle() async {
@@ -522,6 +603,7 @@ class PlayerController extends ChangeNotifier {
 
   Future<void> jumpTo(int newIndex) async {
     if (newIndex < 0 || newIndex >= queue.length) return;
+    _navToken++;
     await playTracks(queue, startIndex: newIndex);
   }
 

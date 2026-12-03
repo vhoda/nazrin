@@ -45,7 +45,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
   String? _error;
   Uint8List? _folderCover;
   bool _coverLoading = false;
-  String? _lastScrolledPath;
+  bool _didInitialScroll = false;
 
   String? get _share => widget.share ?? widget.server.share;
 
@@ -61,11 +61,11 @@ class _BrowserScreenState extends State<BrowserScreen> {
     super.dispose();
   }
 
-  void _scrollToPlaying(String? path) {
-    if (path == null || path.isEmpty || path == _lastScrolledPath) return;
+  void _scrollOnceToPlaying(String? path) {
+    if (_didInitialScroll || path == null || path.isEmpty) return;
     final idx = _entries.indexWhere((e) => !e.isDirectory && e.path == path);
     if (idx < 0) return;
-    _lastScrolledPath = path;
+    _didInitialScroll = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted || !_scroll.hasClients) return;
       const approxTile = 72.0;
@@ -73,11 +73,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
         0.0,
         _scroll.position.maxScrollExtent,
       );
-      _scroll.animateTo(
-        target,
-        duration: const Duration(milliseconds: 420),
-        curve: Curves.easeOutCubic,
-      );
+      _scroll.jumpTo(target);
     });
   }
 
@@ -210,7 +206,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
     final highlightPath =
         playingServer == widget.server.id ? playingPath : null;
     if (!_loading && _error == null && highlightPath != null) {
-      _scrollToPlaying(highlightPath);
+      _scrollOnceToPlaying(highlightPath);
     }
 
     final title = widget.server.isSmb && (_share == null || _share!.isEmpty)

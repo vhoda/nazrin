@@ -10,6 +10,7 @@ import '../widgets/app_page_route.dart';
 import '../widgets/cover_placeholder.dart';
 import '../widgets/meta_placeholder.dart';
 import '../widgets/odometer_marquee.dart';
+import '../widgets/oscilloscope_view.dart';
 import 'queue_screen.dart';
 
 class NowPlayingScreen extends StatelessWidget {
@@ -21,6 +22,69 @@ class NowPlayingScreen extends StatelessWidget {
     final hours = value.inHours;
     if (hours > 0) return '$hours:$minutes:$seconds';
     return '${value.inMinutes}:$seconds';
+  }
+
+  Future<void> _openViewSheet(BuildContext context, PlayerController player) {
+    final s = AppStrings.of(context);
+    return showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: AppTheme.missingCover,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (ctx) {
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Center(
+                  child: Container(
+                    width: 40,
+                    height: 4,
+                    decoration: BoxDecoration(
+                      color: Colors.white24,
+                      borderRadius: BorderRadius.circular(99),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 16),
+                Text(
+                  s.playerView,
+                  style: Theme.of(ctx).textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                ),
+                const SizedBox(height: 8),
+                _ViewOption(
+                  title: s.viewArtwork,
+                  subtitle: s.viewArtworkHint,
+                  icon: Icons.album_rounded,
+                  selected: player.coverVisualMode == CoverVisualMode.artwork,
+                  onTap: () {
+                    player.setCoverVisualMode(CoverVisualMode.artwork);
+                    Navigator.pop(ctx);
+                  },
+                ),
+                _ViewOption(
+                  title: s.viewOscilloscope,
+                  subtitle: s.viewOscilloscopeHint,
+                  icon: Icons.graphic_eq_rounded,
+                  selected:
+                      player.coverVisualMode == CoverVisualMode.oscilloscope,
+                  onTap: () {
+                    player.setCoverVisualMode(CoverVisualMode.oscilloscope);
+                    Navigator.pop(ctx);
+                  },
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
   }
 
   @override
@@ -46,11 +110,14 @@ class NowPlayingScreen extends StatelessWidget {
             ? player.displayArtist
             : (settling ? '' : s.unknownArtist));
     final album = player.displayAlbum;
-    final showArtistPlaceholder = !player.isCurrentModule && !hasArtist && settling;
+    final showArtistPlaceholder =
+        !player.isCurrentModule && !hasArtist && settling;
     final showAlbumPlaceholder =
         !player.isCurrentModule && album.isEmpty && settling;
     final hasCover =
         player.coverBytes != null && player.coverBytes!.isNotEmpty;
+    final showScope = player.coverVisualMode == CoverVisualMode.oscilloscope &&
+        player.pcmStream != null;
 
     return GestureDetector(
       onVerticalDragEnd: (details) {
@@ -105,30 +172,35 @@ class NowPlayingScreen extends StatelessWidget {
                     final coverSize = constraints.maxWidth;
                     return Align(
                       alignment: Alignment.center,
-                      child: Hero(
-                        tag: 'nazrin-cover',
-                        child: CoverArtView(
-                          bytes: player.isCurrentModule
-                              ? null
-                              : player.coverBytes,
-                          previousBytes: player.isCurrentModule
-                              ? null
-                              : player.previousCoverBytes,
-                          size: coverSize,
-                          borderRadius: 28,
-                          fallbackColor: AppTheme.missingCover,
-                          formatBadge: (hasCover && !player.isCurrentModule)
-                              ? null
-                              : player.formatBadge,
-                          allowPreviousBlur: !player.isCurrentModule,
-                        ),
-                      ),
+                      child: showScope
+                          ? OscilloscopeView(
+                              pcm: player.pcmStream!,
+                              size: coverSize,
+                              borderRadius: 28,
+                            )
+                          : Hero(
+                              tag: 'nazrin-cover',
+                              child: CoverArtView(
+                                bytes: player.isCurrentModule
+                                    ? null
+                                    : player.coverBytes,
+                                previousBytes: player.isCurrentModule
+                                    ? null
+                                    : player.previousCoverBytes,
+                                size: coverSize,
+                                borderRadius: 28,
+                                fallbackColor: AppTheme.missingCover,
+                                formatBadge:
+                                    (hasCover && !player.isCurrentModule)
+                                        ? null
+                                        : player.formatBadge,
+                                allowPreviousBlur: !player.isCurrentModule,
+                              ),
+                            ),
                     );
                   },
                 ),
                 const SizedBox(height: 28),
-                // One keyed block per track. layoutBuilder keeps ONLY the new
-                // child so old title/artist never ghost over the next song.
                 AnimatedSwitcher(
                   duration: const Duration(milliseconds: 260),
                   switchInCurve: Curves.easeOutCubic,
@@ -197,7 +269,32 @@ class NowPlayingScreen extends StatelessWidget {
                     ],
                   ),
                 ),
-                const SizedBox(height: 22),
+                const SizedBox(height: 16),
+                SliderTheme(
+                  data: SliderTheme.of(context).copyWith(
+                    activeTrackColor: AppTheme.playerPrimary,
+                    inactiveTrackColor:
+                        AppTheme.playerPrimary.withValues(alpha: 0.22),
+                    thumbColor: AppTheme.playerPrimarySoft,
+                    overlayColor:
+                        AppTheme.playerPrimary.withValues(alpha: 0.16),
+                  ),
+                  child: Slider(
+                    value: value,
+                    max: maxMs,
+                    onChanged: (next) {
+                      player.seek(Duration(milliseconds: next.round()));
+                    },
+                  ),
+                ),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(_format(player.position)),
+                    Text(_format(player.duration)),
+                  ],
+                ),
+                const SizedBox(height: 12),
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                   children: [
@@ -266,48 +363,70 @@ class NowPlayingScreen extends StatelessWidget {
                   ],
                 ),
                 const SizedBox(height: 10),
-                SliderTheme(
-                  data: SliderTheme.of(context).copyWith(
-                    activeTrackColor: AppTheme.playerPrimary,
-                    inactiveTrackColor:
-                        AppTheme.playerPrimary.withValues(alpha: 0.22),
-                    thumbColor: AppTheme.playerPrimarySoft,
-                    overlayColor:
-                        AppTheme.playerPrimary.withValues(alpha: 0.16),
-                  ),
-                  child: Slider(
-                    value: value,
-                    max: maxMs,
-                    onChanged: (next) {
-                      player.seek(Duration(milliseconds: next.round()));
-                    },
-                  ),
-                ),
                 Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Text(_format(player.position)),
-                    Text(_format(player.duration)),
+                    Expanded(
+                      child: Text(
+                        player.displayDetails.isEmpty
+                            ? player.formatBadge.replaceFirst('.', '').toUpperCase()
+                            : player.displayDetails,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                              color: AppTheme.playerPrimarySoft,
+                              letterSpacing: 0.2,
+                            ),
+                      ),
+                    ),
+                    IconButton(
+                      tooltip: s.playerView,
+                      onPressed: () => _openViewSheet(context, player),
+                      icon: const Icon(
+                        Icons.settings_rounded,
+                        color: AppTheme.playerPrimarySoft,
+                      ),
+                    ),
                   ],
                 ),
-                if (player.displayDetails.isNotEmpty) ...[
-                  const SizedBox(height: 10),
-                  Text(
-                    player.displayDetails,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                          color: AppTheme.playerPrimarySoft,
-                          letterSpacing: 0.2,
-                        ),
-                  ),
-                ],
                 const Spacer(),
               ],
             ),
           ),
         ),
       ),
+    );
+  }
+}
+
+class _ViewOption extends StatelessWidget {
+  const _ViewOption({
+    required this.title,
+    required this.subtitle,
+    required this.icon,
+    required this.selected,
+    required this.onTap,
+  });
+
+  final String title;
+  final String subtitle;
+  final IconData icon;
+  final bool selected;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return ListTile(
+      contentPadding: const EdgeInsets.symmetric(horizontal: 4),
+      leading: CircleAvatar(
+        backgroundColor: AppTheme.playerPrimary.withValues(alpha: 0.2),
+        child: Icon(icon, color: AppTheme.playerPrimarySoft),
+      ),
+      title: Text(title),
+      subtitle: Text(subtitle),
+      trailing: selected
+          ? const Icon(Icons.check_rounded, color: AppTheme.playerPrimarySoft)
+          : null,
+      onTap: onTap,
     );
   }
 }
