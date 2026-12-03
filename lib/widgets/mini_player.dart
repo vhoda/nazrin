@@ -54,7 +54,6 @@ class MiniPlayer extends StatelessWidget {
                             ? null
                             : player.previousCoverBytes,
                         size: 48,
-                        usePlayerPalette: true,
                         fallbackColor: AppTheme.missingCover,
                         formatBadge: (player.isCurrentModule ||
                                 player.coverBytes == null ||

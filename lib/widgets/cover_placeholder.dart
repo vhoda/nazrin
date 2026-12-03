@@ -13,7 +13,6 @@ class CoverArtView extends StatelessWidget {
     this.size = 56,
     this.borderRadius = 14,
     this.fallbackColor = AppTheme.missingCover,
-    this.usePlayerPalette = false,
     this.formatBadge,
     this.allowPreviousBlur = true,
   });
@@ -23,7 +22,6 @@ class CoverArtView extends StatelessWidget {
   final double size;
   final double borderRadius;
   final Color fallbackColor;
-  final bool usePlayerPalette;
   /// Extension without or with dot, e.g. `flac` / `.xm`.
   final String? formatBadge;
   /// When false (modules), skip blurred previous art and show solid fallback + pill.
@@ -31,11 +29,6 @@ class CoverArtView extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final gradientColors = [
-      AppTheme.playerPrimary,
-      AppTheme.playerPrimaryDark,
-    ];
-
     Uint8List? asBytes(List<int>? source) {
       if (source == null || source.isEmpty) return null;
       return source is Uint8List ? source : Uint8List.fromList(source);
@@ -74,27 +67,14 @@ class CoverArtView extends StatelessWidget {
                     )
                   : Container(
                       key: ValueKey(showBlur ? 'blur-fallback' : 'fallback'),
-                      decoration: BoxDecoration(
-                        color: showBlur
-                            ? Colors.black.withValues(alpha: 0.2)
-                            : fallbackColor,
-                        gradient: showBlur
-                            ? null
-                            : (usePlayerPalette
-                                ? LinearGradient(
-                                    begin: Alignment.topLeft,
-                                    end: Alignment.bottomRight,
-                                    colors: gradientColors,
-                                  )
-                                : null),
-                      ),
+                      color: showBlur
+                          ? Colors.black.withValues(alpha: 0.22)
+                          : fallbackColor,
                       child: showBlur
                           ? null
                           : Icon(
                               Icons.music_note_rounded,
-                              color: usePlayerPalette
-                                  ? Colors.white70
-                                  : Colors.white38,
+                              color: Colors.white38,
                               size: size * 0.36,
                             ),
                     ),

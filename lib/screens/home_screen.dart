@@ -66,9 +66,7 @@ class HomeScreen extends StatelessWidget {
               ],
             ),
           ),
-          SliverToBoxAdapter(
-            child: _SectionHeader(title: s.continueListening),
-          ),
+          SliverToBoxAdapter(child: _SectionHeader(title: s.continueListening)),
           SliverToBoxAdapter(
             child: state.continueListening.isEmpty
                 ? InsetGroup(
@@ -82,7 +80,7 @@ class HomeScreen extends StatelessWidget {
                     ],
                   )
                 : SizedBox(
-                    height: 150,
+                    height: 214,
                     child: ListView.separated(
                       padding: const EdgeInsets.symmetric(horizontal: 16),
                       scrollDirection: Axis.horizontal,
@@ -105,9 +103,8 @@ class HomeScreen extends StatelessWidget {
   }
 
   static Future<void> _openEditor(BuildContext context) async {
-    await Navigator.of(context).push(
-      appPageRoute(builder: (_) => const ServerEditorScreen()),
-    );
+    await Navigator.of(context)
+        .push(appPageRoute(builder: (_) => const ServerEditorScreen()));
     if (context.mounted) {
       await context.read<AppState>().refresh();
     }
@@ -117,9 +114,8 @@ class HomeScreen extends StatelessWidget {
     BuildContext context,
     ServerConfig server,
   ) async {
-    await Navigator.of(context).push(
-      appPageRoute(builder: (_) => BrowserScreen(server: server)),
-    );
+    await Navigator.of(context)
+        .push(appPageRoute(builder: (_) => BrowserScreen(server: server)));
   }
 
   static IconData _iconFor(ServerProtocol protocol) {
@@ -149,9 +145,8 @@ class ContenedorHero extends StatelessWidget {
             padding: const EdgeInsets.symmetric(horizontal: 20),
             child: Text(
               s.tagline,
-              style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                    color: scheme.onSurfaceVariant,
-                  ),
+              style: Theme.of(context).textTheme.bodyLarge
+                  ?.copyWith(color: scheme.onSurfaceVariant),
             ),
           ),
           const SizedBox(height: 12),
@@ -168,9 +163,7 @@ class ContenedorSafe extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return SliverToBoxAdapter(
-      child: SafeArea(bottom: false, child: child),
-    );
+    return SliverToBoxAdapter(child: SafeArea(bottom: false, child: child));
   }
 }
 
@@ -257,19 +250,15 @@ class _SectionHeader extends StatelessWidget {
       padding: const EdgeInsets.fromLTRB(20, 18, 12, 8),
       child: Text(
         title,
-        style: Theme.of(context).textTheme.titleLarge?.copyWith(
-              fontWeight: FontWeight.w700,
-            ),
+        style: Theme.of(context).textTheme.titleLarge
+            ?.copyWith(fontWeight: FontWeight.w700),
       ),
     );
   }
 }
 
 class _ContinueCard extends StatefulWidget {
-  const _ContinueCard({
-    required this.event,
-    required this.unknownArtist,
-  });
+  const _ContinueCard({required this.event, required this.unknownArtist});
 
   final PlaybackEvent event;
   final String unknownArtist;
@@ -302,9 +291,9 @@ class _ContinueCardState extends State<_ContinueCard> {
   Future<void> _load() async {
     final state = context.read<AppState>();
     final server = state.servers.cast<ServerConfig?>().firstWhere(
-          (s) => s?.id == widget.event.serverId,
-          orElse: () => null,
-        );
+      (s) => s?.id == widget.event.serverId,
+      orElse: () => null,
+    );
     try {
       final bytes = await CoverArtService.instance.coverForFolder(
         serverId: widget.event.serverId,
@@ -327,43 +316,36 @@ class _ContinueCardState extends State<_ContinueCard> {
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      width: 160,
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(22),
-        color: AppTheme.missingCover,
-      ),
+    const coverSize = 148.0;
+    final scheme = Theme.of(context).colorScheme;
+    return SizedBox(
+      width: coverSize,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           CoverArtView(
             bytes: _bytes,
-            size: 72,
-            borderRadius: 14,
+            size: coverSize,
+            borderRadius: 18,
             fallbackColor: AppTheme.missingCover,
-            usePlayerPalette: false,
             formatBadge: _loaded && _bytes == null
                 ? '.${extensionOf(widget.event.trackPath)}'
                 : null,
           ),
-          const Spacer(),
+          const SizedBox(height: 8),
           Text(
             widget.event.title,
-            maxLines: 2,
+            maxLines: 1,
             overflow: TextOverflow.ellipsis,
-            style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                  fontWeight: FontWeight.w700,
-                ),
+            style: Theme.of(context).textTheme.titleSmall
+                ?.copyWith(fontWeight: FontWeight.w700),
           ),
           Text(
             widget.event.artist ?? widget.unknownArtist,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                  color: _loaded && _bytes == null
-                      ? Theme.of(context).colorScheme.onSurfaceVariant
-                      : null,
+                  color: scheme.onSurfaceVariant,
                 ),
           ),
         ],

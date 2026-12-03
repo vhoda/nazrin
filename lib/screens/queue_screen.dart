@@ -141,7 +141,6 @@ class _QueueTileState extends State<_QueueTile> {
         size: 44,
         borderRadius: 10,
         fallbackColor: AppTheme.missingCover,
-        usePlayerPalette: widget.active,
         formatBadge: _bytes == null
             ? '.${extensionOf(widget.track.path)}'
             : null,

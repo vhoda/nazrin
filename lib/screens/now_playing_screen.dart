@@ -103,7 +103,6 @@ class NowPlayingScreen extends StatelessWidget {
                           player.isCurrentModule ? null : player.previousCoverBytes,
                       size: MediaQuery.sizeOf(context).width - 48,
                       borderRadius: 28,
-                      usePlayerPalette: true,
                       fallbackColor: AppTheme.missingCover,
                       formatBadge: (hasCover && !player.isCurrentModule)
                           ? null
