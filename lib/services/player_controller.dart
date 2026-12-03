@@ -212,17 +212,8 @@ class PlayerController extends ChangeNotifier {
       coverBytes = null;
       return;
     }
-    final prev = fromTrack;
-    // Same album folder: keep the cover — avoids reload flash on next/auto-advance.
-    if (prev != null &&
-        forTrack != null &&
-        prev.serverId == forTrack.serverId &&
-        parentRemotePath(prev.path) == parentRemotePath(forTrack.path) &&
-        coverBytes != null &&
-        coverBytes!.isNotEmpty) {
-      previousCoverBytes = null;
-      return;
-    }
+    // Always blur the outgoing cover so a same-folder advance still feels like
+    // a track change (instead of looking stuck on the previous song).
     if (coverBytes != null && coverBytes!.isNotEmpty) {
       previousCoverBytes = coverBytes;
     }
@@ -231,23 +222,9 @@ class PlayerController extends ChangeNotifier {
 
   void _setCover(Uint8List bytes) {
     if (isCurrentModule) return;
-    // Skip identical payloads so auto-advance does not flash the same art.
-    if (coverBytes != null &&
-        coverBytes!.length == bytes.length &&
-        _listEquals(coverBytes!, bytes)) {
-      return;
-    }
     coverBytes = bytes;
+    previousCoverBytes = null;
     notifyListeners();
-  }
-
-  bool _listEquals(Uint8List a, Uint8List b) {
-    if (identical(a, b)) return true;
-    if (a.length != b.length) return false;
-    for (var i = 0; i < a.length; i += 64) {
-      if (a[i] != b[i]) return false;
-    }
-    return a.length < 2 || a[a.length - 1] == b[b.length - 1];
   }
 
   Future<void> _loadFolderCover(TrackItem track, {bool force = false}) async {
@@ -256,15 +233,6 @@ class PlayerController extends ChangeNotifier {
       previousCoverBytes = null;
       notifyListeners();
       return;
-    }
-    // Already showing this folder's art — do not clear/reload.
-    if (!force && coverBytes != null && coverBytes!.isNotEmpty) {
-      final prev = current ?? lastPlayed;
-      if (prev != null &&
-          prev.serverId == track.serverId &&
-          parentRemotePath(prev.path) == parentRemotePath(track.path)) {
-        return;
-      }
     }
     try {
       final bytes = force
@@ -275,11 +243,16 @@ class PlayerController extends ChangeNotifier {
               force: true,
             )
           : await _covers.coverForTrack(track);
-      if (bytes == null || bytes.isEmpty) return;
+      if (bytes == null || bytes.isEmpty) {
+        if (current?.path == track.path || lastPlayed?.path == track.path) {
+          previousCoverBytes = null;
+          notifyListeners();
+        }
+        return;
+      }
       if (current?.path != track.path && lastPlayed?.path != track.path) {
         return;
       }
-      if (!force && coverBytes != null && coverBytes!.isNotEmpty) return;
       _setCover(bytes);
     } catch (_) {}
   }

@@ -2,7 +2,9 @@ import 'package:material_ui/material_ui.dart';
 
 import 'marquee_text.dart';
 
-/// Fade/slide on text change, then marquee if the label overflows.
+/// Single-line label with marquee when it overflows.
+/// No cross-fade here — parents own track-change transitions so old/new
+/// text never stack (that caused the ghost titles).
 class OdometerMarquee extends StatelessWidget {
   const OdometerMarquee({
     super.key,
@@ -22,32 +24,11 @@ class OdometerMarquee extends StatelessWidget {
       height: resolvedHeight,
       width: double.infinity,
       child: ClipRect(
-        child: AnimatedSwitcher(
-          duration: const Duration(milliseconds: 320),
-          switchInCurve: Curves.easeOutCubic,
-          switchOutCurve: Curves.easeInCubic,
-          layoutBuilder: (currentChild, previousChildren) {
-            // Only keep the incoming child — previous marquees caused ghosts.
-            return currentChild ?? const SizedBox.shrink();
-          },
-          transitionBuilder: (child, animation) {
-            return FadeTransition(
-              opacity: animation,
-              child: SlideTransition(
-                position: Tween<Offset>(
-                  begin: const Offset(0, 0.28),
-                  end: Offset.zero,
-                ).animate(animation),
-                child: child,
-              ),
-            );
-          },
-          child: MarqueeText(
-            key: ValueKey(text),
-            text: text,
-            style: style,
-            textAlign: TextAlign.start,
-          ),
+        child: MarqueeText(
+          key: ValueKey(text),
+          text: text,
+          style: style,
+          textAlign: TextAlign.start,
         ),
       ),
     );

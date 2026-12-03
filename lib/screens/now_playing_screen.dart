@@ -127,51 +127,63 @@ class NowPlayingScreen extends StatelessWidget {
                   },
                 ),
                 const SizedBox(height: 28),
+                // One keyed block per track. layoutBuilder keeps ONLY the new
+                // child so old title/artist never ghost over the next song.
                 AnimatedSwitcher(
-                  duration: const Duration(milliseconds: 320),
+                  duration: const Duration(milliseconds: 260),
                   switchInCurve: Curves.easeOutCubic,
                   switchOutCurve: Curves.easeInCubic,
-                  child: OdometerMarquee(
-                    key: ValueKey('title-$trackKey'),
-                    text: title,
-                    style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                          fontWeight: FontWeight.w800,
+                  layoutBuilder: (currentChild, previousChildren) {
+                    return currentChild ?? const SizedBox.shrink();
+                  },
+                  transitionBuilder: (child, animation) {
+                    return FadeTransition(opacity: animation, child: child);
+                  },
+                  child: Column(
+                    key: ValueKey('meta-$trackKey'),
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (settling && player.displayTitle.isEmpty)
+                        const MetaPlaceholder(
+                          widthFactor: 0.62,
+                          height: 22,
+                        )
+                      else
+                        OdometerMarquee(
+                          text: title,
+                          style: Theme.of(context)
+                              .textTheme
+                              .headlineSmall
+                              ?.copyWith(fontWeight: FontWeight.w800),
                         ),
-                  ),
-                ),
-                const SizedBox(height: 8),
-                AnimatedSwitcher(
-                  duration: const Duration(milliseconds: 320),
-                  child: showArtistPlaceholder
-                      ? const MetaPlaceholder(
-                          key: ValueKey('artist-ph'),
+                      const SizedBox(height: 8),
+                      if (showArtistPlaceholder)
+                        const MetaPlaceholder(
                           widthFactor: 0.42,
                           height: 18,
                         )
-                      : OdometerMarquee(
-                          key: ValueKey('artist-$trackKey-$artist'),
+                      else
+                        OdometerMarquee(
                           text: artist,
                           height: 24,
-                          style:
-                              Theme.of(context).textTheme.titleMedium?.copyWith(
-                                    color: scheme.onSurfaceVariant,
-                                    fontWeight: FontWeight.w600,
-                                  ),
+                          style: Theme.of(context)
+                              .textTheme
+                              .titleMedium
+                              ?.copyWith(
+                                color: scheme.onSurfaceVariant,
+                                fontWeight: FontWeight.w600,
+                              ),
                         ),
-                ),
-                if (!player.isCurrentModule &&
-                    (album.isNotEmpty || showAlbumPlaceholder)) ...[
-                  const SizedBox(height: 4),
-                  AnimatedSwitcher(
-                    duration: const Duration(milliseconds: 320),
-                    child: showAlbumPlaceholder
-                        ? const MetaPlaceholder(
-                            key: ValueKey('album-ph'),
+                      if (!player.isCurrentModule &&
+                          (album.isNotEmpty || showAlbumPlaceholder)) ...[
+                        const SizedBox(height: 4),
+                        if (showAlbumPlaceholder)
+                          const MetaPlaceholder(
                             widthFactor: 0.32,
                             height: 14,
                           )
-                        : OdometerMarquee(
-                            key: ValueKey('album-$trackKey-$album'),
+                        else
+                          OdometerMarquee(
                             text: album,
                             height: 20,
                             style: Theme.of(context)
@@ -181,8 +193,10 @@ class NowPlayingScreen extends StatelessWidget {
                                   color: scheme.onSurfaceVariant,
                                 ),
                           ),
+                      ],
+                    ],
                   ),
-                ],
+                ),
                 const SizedBox(height: 22),
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceEvenly,
