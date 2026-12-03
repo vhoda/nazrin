@@ -26,12 +26,16 @@ class CoverArtService {
   final FtpBrowserService _ftp;
   final Map<String, Uint8List?> _memory = {};
   final Map<String, Future<Uint8List?>> _inflight = {};
+  final Map<String, DateTime> _nullUntil = {};
   static const int _maxEdge = 512;
-  static const int _maxMemoryEntries = 48;
+  static const int _maxMemoryEntries = 64;
+  static const Duration _nullTtl = Duration(seconds: 45);
 
   String _key(String serverId, String folderPath) => '$serverId::$folderPath';
 
   Future<Uint8List?> coverForTrack(TrackItem track) {
+    // Modules never show folder art — UI uses format pill instead.
+    if (isModuleFile(track.path)) return Future.value(null);
     final folder = parentRemotePath(track.path);
     return coverForFolder(
       serverId: track.serverId,
@@ -44,14 +48,43 @@ class CoverArtService {
     required String serverId,
     required String folderPath,
     String? share,
+    bool force = false,
   }) {
     final key = _key(serverId, folderPath);
-    if (_memory.containsKey(key)) return Future.value(_memory[key]);
+    if (!force && _memory.containsKey(key)) {
+      final cached = _memory[key];
+      if (cached != null) return Future.value(cached);
+      final until = _nullUntil[key];
+      if (until != null && DateTime.now().isBefore(until)) {
+        return Future.value(null);
+      }
+      // Null expired — retry network.
+      _memory.remove(key);
+      _nullUntil.remove(key);
+    }
     final pending = _inflight[key];
     if (pending != null) return pending;
-    final future = _load(key: key, serverId: serverId, folderPath: folderPath, share: share);
+    final future = _load(
+      key: key,
+      serverId: serverId,
+      folderPath: folderPath,
+      share: share,
+      force: force,
+    );
     _inflight[key] = future;
     return future.whenComplete(() => _inflight.remove(key));
+  }
+
+  /// Drop negative cache so covers are fetched again after resume/reconnect.
+  void invalidateMisses() {
+    final keys = _memory.entries
+        .where((e) => e.value == null)
+        .map((e) => e.key)
+        .toList();
+    for (final key in keys) {
+      _memory.remove(key);
+      _nullUntil.remove(key);
+    }
   }
 
   Future<Uint8List?> _load({
@@ -59,9 +92,10 @@ class CoverArtService {
     required String serverId,
     required String folderPath,
     String? share,
+    required bool force,
   }) async {
     final cacheFile = await _cacheFile(key);
-    if (await cacheFile.exists() && await cacheFile.length() > 0) {
+    if (!force && await cacheFile.exists() && await cacheFile.length() > 0) {
       final cached = await cacheFile.readAsBytes();
       _remember(key, cached);
       return cached;
@@ -69,7 +103,7 @@ class CoverArtService {
 
     final server = await _servers.getServer(serverId);
     if (server == null) {
-      _remember(key, null);
+      _rememberMiss(key);
       return null;
     }
     final password = await _servers.passwordFor(serverId);
@@ -124,7 +158,7 @@ class CoverArtService {
       }
     }
 
-    _remember(key, null);
+    _rememberMiss(key);
     return null;
   }
 
@@ -133,7 +167,7 @@ class CoverArtService {
     final dir = Directory(p.join(support.path, 'nazrin_covers_v1'));
     await dir.create(recursive: true);
     final safe = key.hashCode.abs().toString();
-    return File(p.join(dir.path, '$safe.jpg'));
+    return File(p.join(dir.path, '$safe.bin'));
   }
 
   Future<Uint8List> _downsample(Uint8List bytes) async {
@@ -148,17 +182,25 @@ class CoverArtService {
       image.dispose();
       if (data == null) return bytes;
       final out = data.buffer.asUint8List();
-      // Prefer the smaller of original vs resized PNG.
       return out.length < bytes.length ? out : bytes;
     } catch (_) {
       return bytes;
     }
   }
 
-  void _remember(String key, Uint8List? bytes) {
+  void _remember(String key, Uint8List bytes) {
+    _nullUntil.remove(key);
     if (_memory.length >= _maxMemoryEntries && !_memory.containsKey(key)) {
       _memory.remove(_memory.keys.first);
     }
     _memory[key] = bytes;
+  }
+
+  void _rememberMiss(String key) {
+    if (_memory.length >= _maxMemoryEntries && !_memory.containsKey(key)) {
+      _memory.remove(_memory.keys.first);
+    }
+    _memory[key] = null;
+    _nullUntil[key] = DateTime.now().add(_nullTtl);
   }
 }

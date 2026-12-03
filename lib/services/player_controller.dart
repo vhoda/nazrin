@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:material_ui/material_ui.dart';
@@ -80,6 +81,7 @@ class PlayerController extends ChangeNotifier {
   Future<void> initialize() async {
     if (_player != null) return;
     await _proxy.ensureStarted();
+    unawaited(ModuleTranscoder.clearEphemeral());
     unawaited(ModuleTranscoder.ensureReady());
     _player = Player();
     _player!.setLogLevel(LogLevel.warn);
@@ -101,6 +103,28 @@ class PlayerController extends ChangeNotifier {
         maxBackBytes: 16 * 1024 * 1024,
         readahead: Duration(seconds: 12),
       ),
+    );
+
+    // Force libopenmpt demuxer for tracker modules; fall back to ephemeral WAV.
+    await _player!.registerHook(Hook.load, timeout: const Duration(seconds: 8));
+    await _player!.registerHook(
+      Hook.loadFail,
+      timeout: const Duration(seconds: 60),
+    );
+    _subs.add(
+      _player!.stream.hook.listen((event) async {
+        try {
+          if (event.hook == Hook.load) {
+            await _onModuleLoadHook();
+          } else if (event.hook == Hook.loadFail) {
+            await _onModuleLoadFailHook();
+          }
+        } catch (_) {
+          // continueHook must always run
+        } finally {
+          _player?.continueHook(event.id);
+        }
+      }),
     );
 
     _subs.addAll([
@@ -140,6 +164,7 @@ class PlayerController extends ChangeNotifier {
         notifyListeners();
       }),
       _player!.stream.coverArt.listen((art) {
+        if (isCurrentModule) return;
         final bytes = art?.bytes;
         if (bytes != null && bytes.isNotEmpty) {
           _setCover(bytes);
@@ -162,7 +187,8 @@ class PlayerController extends ChangeNotifier {
           index = playlist.index;
           lastPlayed = queue[index];
           switchingTrack = true;
-          _beginCoverTransition();
+          unawaited(ModuleTranscoder.clearEphemeral());
+          _beginCoverTransition(forTrack: queue[index]);
           metadata = {};
           fileFormat = null;
           _stableBitrate = null;
@@ -188,6 +214,47 @@ class PlayerController extends ChangeNotifier {
         }
       }),
     ]);
+  }
+
+  Future<void> _onModuleLoadHook() async {
+    final player = _player;
+    if (player == null) return;
+    final filename = await player.getRawProperty('stream-open-filename');
+    if (filename == null || filename.isEmpty) return;
+    if (!isModuleFile(filename) && !filename.contains('nazrin_queue_cache')) {
+      return;
+    }
+    // Prefer native libopenmpt demuxer for the original module file.
+    if (isModuleFile(filename)) {
+      await player.setRawProperty(
+        'file-local-options/demuxer-lavf-format',
+        'libopenmpt',
+      );
+      await player.setRawProperty(
+        'file-local-options/demuxer-lavf-probescore',
+        '1',
+      );
+    }
+  }
+
+  Future<void> _onModuleLoadFailHook() async {
+    final player = _player;
+    if (player == null) return;
+    final filename = await player.getRawProperty('stream-open-filename');
+    if (filename == null || filename.isEmpty) return;
+    if (!isModuleFile(filename)) return;
+    try {
+      final source = File(
+        filename.startsWith('file:')
+            ? Uri.parse(filename).toFilePath()
+            : filename,
+      );
+      if (!await source.exists()) return;
+      final wav = await ModuleTranscoder.toEphemeralWav(source);
+      await player.setRawProperty('stream-open-filename', wav.path);
+    } catch (_) {
+      // Surface via normal error stream if open still fails.
+    }
   }
 
   void _onBitrate(double? value) {
@@ -219,7 +286,14 @@ class PlayerController extends ChangeNotifier {
     return '.${fmt.split('/').last.toLowerCase()}';
   }
 
-  void _beginCoverTransition() {
+  void _beginCoverTransition({TrackItem? forTrack}) {
+    final nextIsModule = forTrack != null && isModuleFile(forTrack.path);
+    if (nextIsModule) {
+      // Modules: no blurred previous cover — solid fallback + format pill.
+      previousCoverBytes = null;
+      coverBytes = null;
+      return;
+    }
     if (coverBytes != null && coverBytes!.isNotEmpty) {
       previousCoverBytes = coverBytes;
     }
@@ -227,18 +301,42 @@ class PlayerController extends ChangeNotifier {
   }
 
   void _setCover(Uint8List bytes) {
+    if (isCurrentModule) return;
     coverBytes = bytes;
     notifyListeners();
   }
 
-  Future<void> _loadFolderCover(TrackItem track) async {
+  Future<void> _loadFolderCover(TrackItem track, {bool force = false}) async {
+    if (isModuleFile(track.path)) {
+      coverBytes = null;
+      previousCoverBytes = null;
+      notifyListeners();
+      return;
+    }
     try {
-      final bytes = await _covers.coverForTrack(track);
+      final bytes = force
+          ? await _covers.coverForFolder(
+              serverId: track.serverId,
+              folderPath: parentRemotePath(track.path),
+              share: track.share,
+              force: true,
+            )
+          : await _covers.coverForTrack(track);
       if (bytes == null || bytes.isEmpty) return;
-      if (current?.id != track.id && current?.path != track.path) return;
-      if (coverBytes != null && coverBytes!.isNotEmpty) return;
+      if (current?.path != track.path && lastPlayed?.path != track.path) {
+        return;
+      }
+      if (!force && coverBytes != null && coverBytes!.isNotEmpty) return;
       _setCover(bytes);
     } catch (_) {}
+  }
+
+  /// Re-fetch covers after returning to the app / reconnecting.
+  Future<void> refreshCovers() async {
+    _covers.invalidateMisses();
+    final track = current ?? lastPlayed;
+    if (track == null) return;
+    await _loadFolderCover(track, force: true);
   }
 
   bool _isBenignNetworkNoise(String text) {
@@ -265,7 +363,8 @@ class PlayerController extends ChangeNotifier {
     index = startIndex.clamp(0, queue.length - 1);
     lastPlayed = queue[index];
     switchingTrack = true;
-    _beginCoverTransition();
+    unawaited(ModuleTranscoder.clearEphemeral());
+    _beginCoverTransition(forTrack: queue[index]);
     metadata = {};
     errorMessage = null;
     fileFormat = null;
@@ -273,7 +372,7 @@ class PlayerController extends ChangeNotifier {
     _stableBitrate = null;
     sampleRate = null;
     buffering = true;
-    // Footer / now-playing appear immediately, before network/transcode work.
+    // Footer / now-playing appear immediately, before network work.
     notifyListeners();
     unawaited(_loadFolderCover(queue[index]));
 
@@ -324,14 +423,15 @@ class PlayerController extends ChangeNotifier {
   }
 
   Future<Media> _mediaFor(TrackItem track) async {
+    final isModule = isModuleFile(track.path);
     Uri? uri = await _prefetch.localUriFor(track);
 
-    if (uri == null && ModuleTranscoder.needsTranscode(track.path)) {
+    // Modules must be local originals so playlist next/prev keeps working.
+    // Never leave a remote .xm/.it/.s3m URL in the mpv playlist.
+    if (isModule) {
       final local = await _prefetch.ensureLocal(track);
       uri = Uri.file(local.path);
-    }
-
-    if (uri == null) {
+    } else if (uri == null) {
       final server = await _servers.getServer(track.serverId);
       if (server == null) {
         throw StateError('server missing');
@@ -353,14 +453,13 @@ class PlayerController extends ChangeNotifier {
       if (track.album?.trim().isNotEmpty == true) 'album': track.album!.trim(),
     };
 
-    final isModule = isModuleFile(track.path);
     return Media(
       uri.toString(),
       extras: extras,
       demuxerLavfOptions: isModule
           ? const {
-              'probesize': '32M',
-              'analyzeduration': '30M',
+              'probesize': '50M',
+              'analyzeduration': '50M',
             }
           : null,
     );
@@ -445,6 +544,7 @@ class PlayerController extends ChangeNotifier {
       if (!autoplay || !session.wasPlaying) {
         await _player?.pause();
       }
+      unawaited(refreshCovers());
     } catch (error) {
       errorMessage = '$error';
       onUserError?.call('$error');
@@ -596,6 +696,7 @@ class PlayerController extends ChangeNotifier {
     _bitrateSettle?.cancel();
     _sessionPersist?.cancel();
     unawaited(persistSession());
+    unawaited(ModuleTranscoder.clearEphemeral());
     _commitHistory();
     for (final sub in _subs) {
       unawaited(sub.cancel());

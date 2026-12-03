@@ -15,6 +15,7 @@ class CoverArtView extends StatelessWidget {
     this.fallbackColor = AppTheme.missingCover,
     this.usePlayerPalette = false,
     this.formatBadge,
+    this.allowPreviousBlur = true,
   });
 
   final List<int>? bytes;
@@ -25,6 +26,8 @@ class CoverArtView extends StatelessWidget {
   final bool usePlayerPalette;
   /// Extension without or with dot, e.g. `flac` / `.xm`.
   final String? formatBadge;
+  /// When false (modules), skip blurred previous art and show solid fallback + pill.
+  final bool allowPreviousBlur;
 
   @override
   Widget build(BuildContext context) {
@@ -39,10 +42,12 @@ class CoverArtView extends StatelessWidget {
     }
 
     final current = asBytes(bytes);
-    final previous = asBytes(previousBytes);
+    final previous =
+        allowPreviousBlur ? asBytes(previousBytes) : null;
     final showBadge = current == null &&
         (formatBadge != null && formatBadge!.trim().isNotEmpty);
     final badge = _normalizeBadge(formatBadge);
+    final showBlur = previous != null && current == null;
 
     return ClipRRect(
       borderRadius: BorderRadius.circular(borderRadius),
@@ -52,7 +57,7 @@ class CoverArtView extends StatelessWidget {
         child: Stack(
           fit: StackFit.expand,
           children: [
-            if (previous != null && current == null)
+            if (showBlur)
               ImageFiltered(
                 imageFilter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
                 child: Image.memory(previous, fit: BoxFit.cover),
@@ -68,12 +73,12 @@ class CoverArtView extends StatelessWidget {
                       height: size,
                     )
                   : Container(
-                      key: const ValueKey('fallback'),
+                      key: ValueKey(showBlur ? 'blur-fallback' : 'fallback'),
                       decoration: BoxDecoration(
-                        color: previous != null
+                        color: showBlur
                             ? Colors.black.withValues(alpha: 0.2)
                             : fallbackColor,
-                        gradient: previous != null
+                        gradient: showBlur
                             ? null
                             : (usePlayerPalette
                                 ? LinearGradient(
@@ -83,7 +88,7 @@ class CoverArtView extends StatelessWidget {
                                   )
                                 : null),
                       ),
-                      child: previous != null
+                      child: showBlur
                           ? null
                           : Icon(
                               Icons.music_note_rounded,

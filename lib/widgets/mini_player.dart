@@ -58,6 +58,7 @@ class MiniPlayer extends StatelessWidget {
                                 player.coverBytes!.isEmpty)
                             ? player.formatBadge
                             : null,
+                        allowPreviousBlur: !player.isCurrentModule,
                       ),
                     ),
                     const SizedBox(width: 12),

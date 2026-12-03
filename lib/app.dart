@@ -53,6 +53,9 @@ class _NazrinAppState extends State<NazrinApp> with WidgetsBindingObserver {
         state == AppLifecycleState.detached) {
       unawaited(_player.persistSession());
     }
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_player.refreshCovers());
+    }
   }
 
   @override

@@ -6,11 +6,13 @@ import 'package:path_provider/path_provider.dart';
 
 import 'audio_extensions.dart';
 
-/// Decodes OpenMPT / tracker modules to WAV using FFmpeg's libopenmpt.
+/// Last-resort ephemeral decode when mpv cannot demux a module natively.
+/// Keeps at most one temp WAV and deletes it aggressively.
 class ModuleTranscoder {
   ModuleTranscoder._();
 
   static bool _ready = false;
+  static File? _ephemeralWav;
 
   static Future<void> ensureReady() async {
     if (_ready) return;
@@ -18,45 +20,63 @@ class ModuleTranscoder {
     _ready = true;
   }
 
-  static Future<File> toWav(File moduleFile) async {
+  static bool needsModulePrep(String path) => isModuleFile(path);
+
+  /// Decode [moduleFile] to a short-lived WAV. Previous ephemeral WAV is removed.
+  static Future<File> toEphemeralWav(File moduleFile) async {
     await ensureReady();
+    await clearEphemeral();
+
     final dir = await getTemporaryDirectory();
     final out = File(
       p.join(
         dir.path,
-        'nazrin_modules',
-        '${p.basenameWithoutExtension(moduleFile.path)}_${moduleFile.path.hashCode.abs()}.wav',
+        'nazrin_modules_ephemeral',
+        'playing_${DateTime.now().millisecondsSinceEpoch}.wav',
       ),
     );
     await out.parent.create(recursive: true);
-    if (await out.exists() && await out.length() > 0) {
-      return out;
-    }
-
-    final part = File('${out.path}.part.wav');
-    if (await part.exists()) {
-      await part.delete();
-    }
 
     final input = moduleFile.path.replaceAll('"', r'\"');
-    final output = part.path.replaceAll('"', r'\"');
+    final output = out.path.replaceAll('"', r'\"');
     final session = await FFmpegKit.executeAsync(
       '-hide_banner -y -i "$input" -vn -acodec pcm_s16le -ar 48000 -ac 2 "$output"',
     );
     final code = session.getReturnCode();
     if (!ReturnCode.isSuccess(code) ||
-        !await part.exists() ||
-        await part.length() == 0) {
+        !await out.exists() ||
+        await out.length() == 0) {
       throw StateError(
         'OpenMPT/FFmpeg failed for ${moduleFile.path} (code $code)',
       );
     }
-    if (await out.exists()) {
-      await out.delete();
-    }
-    await part.rename(out.path);
+    _ephemeralWav = out;
     return out;
   }
 
-  static bool needsTranscode(String path) => isModuleFile(path);
+  static Future<void> clearEphemeral() async {
+    final current = _ephemeralWav;
+    _ephemeralWav = null;
+    if (current != null) {
+      try {
+        if (await current.exists()) await current.delete();
+      } catch (_) {}
+    }
+    try {
+      final dir = await getTemporaryDirectory();
+      final folder = Directory(p.join(dir.path, 'nazrin_modules_ephemeral'));
+      if (await folder.exists()) {
+        await for (final entity in folder.list()) {
+          try {
+            await entity.delete(recursive: true);
+          } catch (_) {}
+        }
+      }
+      // Also wipe any old permanent module WAV cache from previous versions.
+      final legacy = Directory(p.join(dir.path, 'nazrin_modules'));
+      if (await legacy.exists()) {
+        await legacy.delete(recursive: true);
+      }
+    } catch (_) {}
+  }
 }

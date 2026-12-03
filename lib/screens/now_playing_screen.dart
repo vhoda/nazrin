@@ -103,6 +103,7 @@ class NowPlayingScreen extends StatelessWidget {
                     usePlayerPalette: true,
                     fallbackColor: AppTheme.missingCover,
                     formatBadge: hasCover ? null : player.formatBadge,
+                    allowPreviousBlur: !player.isCurrentModule,
                   ),
                 ),
                 const SizedBox(height: 28),
