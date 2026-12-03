@@ -93,23 +93,31 @@ class NowPlayingScreen extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 const Spacer(),
-                Align(
-                  alignment: Alignment.center,
-                  child: Hero(
-                    tag: 'nazrin-cover',
-                    child: CoverArtView(
-                      bytes: player.isCurrentModule ? null : player.coverBytes,
-                      previousBytes:
-                          player.isCurrentModule ? null : player.previousCoverBytes,
-                      size: MediaQuery.sizeOf(context).width - 48,
-                      borderRadius: 28,
-                      fallbackColor: AppTheme.missingCover,
-                      formatBadge: (hasCover && !player.isCurrentModule)
-                          ? null
-                          : player.formatBadge,
-                      allowPreviousBlur: !player.isCurrentModule,
-                    ),
-                  ),
+                LayoutBuilder(
+                  builder: (context, constraints) {
+                    final coverSize = constraints.maxWidth;
+                    return Align(
+                      alignment: Alignment.center,
+                      child: Hero(
+                        tag: 'nazrin-cover',
+                        child: CoverArtView(
+                          bytes: player.isCurrentModule
+                              ? null
+                              : player.coverBytes,
+                          previousBytes: player.isCurrentModule
+                              ? null
+                              : player.previousCoverBytes,
+                          size: coverSize,
+                          borderRadius: 28,
+                          fallbackColor: AppTheme.missingCover,
+                          formatBadge: (hasCover && !player.isCurrentModule)
+                              ? null
+                              : player.formatBadge,
+                          allowPreviousBlur: !player.isCurrentModule,
+                        ),
+                      ),
+                    );
+                  },
                 ),
                 const SizedBox(height: 28),
                 OdometerMarquee(

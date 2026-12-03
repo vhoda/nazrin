@@ -41,6 +41,7 @@ class CoverArtView extends StatelessWidget {
         (formatBadge != null && formatBadge!.trim().isNotEmpty);
     final badge = _normalizeBadge(formatBadge);
     final showBlur = previous != null && current == null;
+    final noteSize = (size * 0.28).clamp(18.0, 96.0);
 
     return ClipRRect(
       borderRadius: BorderRadius.circular(borderRadius),
@@ -50,39 +51,42 @@ class CoverArtView extends StatelessWidget {
         child: Stack(
           fit: StackFit.expand,
           children: [
+            // Always paint a full 1:1 base (never shrink to the note icon).
+            const ColoredBox(color: AppTheme.missingCover),
+            if (fallbackColor != AppTheme.missingCover)
+              ColoredBox(color: fallbackColor),
             if (showBlur)
               ImageFiltered(
                 imageFilter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-                child: Image.memory(previous, fit: BoxFit.cover),
+                child: Image.memory(
+                  previous,
+                  fit: BoxFit.cover,
+                  width: size,
+                  height: size,
+                ),
               ),
-            AnimatedSwitcher(
-              duration: const Duration(milliseconds: 380),
-              child: current != null
-                  ? Image.memory(
-                      current,
-                      key: ValueKey(current.hashCode),
-                      fit: BoxFit.cover,
-                      width: size,
-                      height: size,
-                    )
-                  : Container(
-                      key: ValueKey(showBlur ? 'blur-fallback' : 'fallback'),
-                      color: showBlur
-                          ? Colors.black.withValues(alpha: 0.22)
-                          : fallbackColor,
-                      child: showBlur
-                          ? null
-                          : Icon(
-                              Icons.music_note_rounded,
-                              color: Colors.white38,
-                              size: size * 0.36,
-                            ),
-                    ),
-            ),
+            if (showBlur)
+              ColoredBox(color: Colors.black.withValues(alpha: 0.22)),
+            if (current != null)
+              Image.memory(
+                current,
+                key: ValueKey(current.hashCode),
+                fit: BoxFit.cover,
+                width: size,
+                height: size,
+              )
+            else if (!showBlur)
+              Center(
+                child: Icon(
+                  Icons.music_note_rounded,
+                  color: Colors.white38,
+                  size: noteSize,
+                ),
+              ),
             if (showBadge && badge.isNotEmpty)
               Positioned(
-                right: size * 0.06,
-                bottom: size * 0.06,
+                right: (size * 0.06).clamp(6.0, 16.0),
+                bottom: (size * 0.06).clamp(6.0, 16.0),
                 child: _FormatPill(label: badge, compact: size < 72),
               ),
           ],
