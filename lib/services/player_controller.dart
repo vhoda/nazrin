@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:material_ui/material_ui.dart';
@@ -81,7 +80,6 @@ class PlayerController extends ChangeNotifier {
   Future<void> initialize() async {
     if (_player != null) return;
     await _proxy.ensureStarted();
-    unawaited(ModuleTranscoder.clearEphemeral());
     unawaited(ModuleTranscoder.ensureReady());
     _player = Player();
     _player!.setLogLevel(LogLevel.warn);
@@ -103,28 +101,6 @@ class PlayerController extends ChangeNotifier {
         maxBackBytes: 16 * 1024 * 1024,
         readahead: Duration(seconds: 12),
       ),
-    );
-
-    // Force libopenmpt demuxer for tracker modules; fall back to ephemeral WAV.
-    await _player!.registerHook(Hook.load, timeout: const Duration(seconds: 8));
-    await _player!.registerHook(
-      Hook.loadFail,
-      timeout: const Duration(seconds: 60),
-    );
-    _subs.add(
-      _player!.stream.hook.listen((event) async {
-        try {
-          if (event.hook == Hook.load) {
-            await _onModuleLoadHook();
-          } else if (event.hook == Hook.loadFail) {
-            await _onModuleLoadFailHook();
-          }
-        } catch (_) {
-          // continueHook must always run
-        } finally {
-          _player?.continueHook(event.id);
-        }
-      }),
     );
 
     _subs.addAll([
@@ -187,7 +163,6 @@ class PlayerController extends ChangeNotifier {
           index = playlist.index;
           lastPlayed = queue[index];
           switchingTrack = true;
-          unawaited(ModuleTranscoder.clearEphemeral());
           _beginCoverTransition(forTrack: queue[index]);
           metadata = {};
           fileFormat = null;
@@ -214,47 +189,6 @@ class PlayerController extends ChangeNotifier {
         }
       }),
     ]);
-  }
-
-  Future<void> _onModuleLoadHook() async {
-    final player = _player;
-    if (player == null) return;
-    final filename = await player.getRawProperty('stream-open-filename');
-    if (filename == null || filename.isEmpty) return;
-    if (!isModuleFile(filename) && !filename.contains('nazrin_queue_cache')) {
-      return;
-    }
-    // Prefer native libopenmpt demuxer for the original module file.
-    if (isModuleFile(filename)) {
-      await player.setRawProperty(
-        'file-local-options/demuxer-lavf-format',
-        'libopenmpt',
-      );
-      await player.setRawProperty(
-        'file-local-options/demuxer-lavf-probescore',
-        '1',
-      );
-    }
-  }
-
-  Future<void> _onModuleLoadFailHook() async {
-    final player = _player;
-    if (player == null) return;
-    final filename = await player.getRawProperty('stream-open-filename');
-    if (filename == null || filename.isEmpty) return;
-    if (!isModuleFile(filename)) return;
-    try {
-      final source = File(
-        filename.startsWith('file:')
-            ? Uri.parse(filename).toFilePath()
-            : filename,
-      );
-      if (!await source.exists()) return;
-      final wav = await ModuleTranscoder.toEphemeralWav(source);
-      await player.setRawProperty('stream-open-filename', wav.path);
-    } catch (_) {
-      // Surface via normal error stream if open still fails.
-    }
   }
 
   void _onBitrate(double? value) {
@@ -363,7 +297,6 @@ class PlayerController extends ChangeNotifier {
     index = startIndex.clamp(0, queue.length - 1);
     lastPlayed = queue[index];
     switchingTrack = true;
-    unawaited(ModuleTranscoder.clearEphemeral());
     _beginCoverTransition(forTrack: queue[index]);
     metadata = {};
     errorMessage = null;
@@ -377,6 +310,7 @@ class PlayerController extends ChangeNotifier {
     unawaited(_loadFolderCover(queue[index]));
 
     try {
+      // Prepare current first (modules decode to WAV here — never mid-playlist-fail).
       final currentMedia = await _mediaFor(queue[index]);
       if (gen != _playGeneration) return;
       await _player!.open(currentMedia, play: true);
@@ -405,15 +339,21 @@ class PlayerController extends ChangeNotifier {
 
   Future<void> _fillPlaylistAround(int gen) async {
     try {
-      for (var i = index + 1; i < queue.length; i++) {
+      // Only prepare a couple ahead/behind so module decode stays bounded.
+      final ahead = <int>[];
+      for (var i = 1; i <= 2; i++) {
+        final next = index + i;
+        if (next < queue.length) ahead.add(next);
+      }
+      for (final i in ahead) {
         if (gen != _playGeneration) return;
         final media = await _mediaFor(queue[i]);
         if (gen != _playGeneration) return;
         await _player!.add(media);
       }
-      for (var i = index - 1; i >= 0; i--) {
+      if (index > 0) {
         if (gen != _playGeneration) return;
-        final media = await _mediaFor(queue[i]);
+        final media = await _mediaFor(queue[index - 1]);
         if (gen != _playGeneration) return;
         await _player!.insert(0, media);
       }
@@ -424,24 +364,29 @@ class PlayerController extends ChangeNotifier {
 
   Future<Media> _mediaFor(TrackItem track) async {
     final isModule = isModuleFile(track.path);
-    Uri? uri = await _prefetch.localUriFor(track);
+    late final Uri uri;
 
-    // Modules must be local originals so playlist next/prev keeps working.
-    // Never leave a remote .xm/.it/.s3m URL in the mpv playlist.
     if (isModule) {
+      // mpv's FFmpeg has no libopenmpt — decode ahead of time to a small LRU WAV.
       final local = await _prefetch.ensureLocal(track);
-      uri = Uri.file(local.path);
-    } else if (uri == null) {
-      final server = await _servers.getServer(track.serverId);
-      if (server == null) {
-        throw StateError('server missing');
+      final wav = await ModuleTranscoder.toWav(local);
+      uri = Uri.file(wav.path);
+    } else {
+      final cached = await _prefetch.localUriFor(track);
+      if (cached != null) {
+        uri = cached;
+      } else {
+        final server = await _servers.getServer(track.serverId);
+        if (server == null) {
+          throw StateError('server missing');
+        }
+        final password = await _servers.passwordFor(server.id);
+        uri = await _uriBuilder.build(
+          server: server,
+          password: password,
+          track: track,
+        );
       }
-      final password = await _servers.passwordFor(server.id);
-      uri = await _uriBuilder.build(
-        server: server,
-        password: password,
-        track: track,
-      );
     }
 
     final extras = <String, Object?>{
@@ -453,16 +398,7 @@ class PlayerController extends ChangeNotifier {
       if (track.album?.trim().isNotEmpty == true) 'album': track.album!.trim(),
     };
 
-    return Media(
-      uri.toString(),
-      extras: extras,
-      demuxerLavfOptions: isModule
-          ? const {
-              'probesize': '50M',
-              'analyzeduration': '50M',
-            }
-          : null,
-    );
+    return Media(uri.toString(), extras: extras);
   }
 
   Future<void> _prefetchAround() {
@@ -628,6 +564,7 @@ class PlayerController extends ChangeNotifier {
 
   String get displayFormat {
     final ext = extensionOf((current ?? lastPlayed)?.path ?? '');
+    if (isCurrentModule && ext.isNotEmpty) return ext.toUpperCase();
     return fileFormat?.toUpperCase() ??
         (ext.isEmpty ? '' : ext.toUpperCase());
   }
@@ -636,6 +573,15 @@ class PlayerController extends ChangeNotifier {
   String get displayDetails {
     final parts = <String>[];
     if (displayFormat.isNotEmpty) parts.add(displayFormat);
+    if (isCurrentModule) {
+      if (sampleRate != null) {
+        final khz = sampleRate! >= 1000
+            ? '${(sampleRate! / 1000).toStringAsFixed(sampleRate! % 1000 == 0 ? 0 : 1)} kHz'
+            : '$sampleRate Hz';
+        parts.add(khz);
+      }
+      return parts.join(' · ');
+    }
     if (sampleRate != null) {
       final khz = sampleRate! >= 1000
           ? '${(sampleRate! / 1000).toStringAsFixed(sampleRate! % 1000 == 0 ? 0 : 1)} kHz'
@@ -696,7 +642,7 @@ class PlayerController extends ChangeNotifier {
     _bitrateSettle?.cancel();
     _sessionPersist?.cancel();
     unawaited(persistSession());
-    unawaited(ModuleTranscoder.clearEphemeral());
+    unawaited(ModuleTranscoder.clearAll());
     _commitHistory();
     for (final sub in _subs) {
       unawaited(sub.cancel());

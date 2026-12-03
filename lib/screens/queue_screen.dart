@@ -90,8 +90,17 @@ class _QueueTileState extends State<_QueueTile> {
   }
 
   Future<void> _load() async {
+    if (isModuleFile(widget.track.path)) {
+      if (mounted) setState(() => _bytes = null);
+      return;
+    }
     try {
-      final bytes = await CoverArtService.instance.coverForTrack(widget.track);
+      final bytes = await CoverArtService.instance.coverForFolder(
+        serverId: widget.track.serverId,
+        folderPath: parentRemotePath(widget.track.path),
+        share: widget.track.share,
+        force: false,
+      );
       if (!mounted) return;
       setState(() => _bytes = bytes);
     } catch (_) {}

@@ -93,17 +93,23 @@ class NowPlayingScreen extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 const Spacer(),
-                Hero(
-                  tag: 'nazrin-cover',
-                  child: CoverArtView(
-                    bytes: player.coverBytes,
-                    previousBytes: player.previousCoverBytes,
-                    size: MediaQuery.sizeOf(context).width - 72,
-                    borderRadius: 28,
-                    usePlayerPalette: true,
-                    fallbackColor: AppTheme.missingCover,
-                    formatBadge: hasCover ? null : player.formatBadge,
-                    allowPreviousBlur: !player.isCurrentModule,
+                Align(
+                  alignment: Alignment.center,
+                  child: Hero(
+                    tag: 'nazrin-cover',
+                    child: CoverArtView(
+                      bytes: player.isCurrentModule ? null : player.coverBytes,
+                      previousBytes:
+                          player.isCurrentModule ? null : player.previousCoverBytes,
+                      size: MediaQuery.sizeOf(context).width - 48,
+                      borderRadius: 28,
+                      usePlayerPalette: true,
+                      fallbackColor: AppTheme.missingCover,
+                      formatBadge: (hasCover && !player.isCurrentModule)
+                          ? null
+                          : player.formatBadge,
+                      allowPreviousBlur: !player.isCurrentModule,
+                    ),
                   ),
                 ),
                 const SizedBox(height: 28),

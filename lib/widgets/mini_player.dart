@@ -49,12 +49,15 @@ class MiniPlayer extends StatelessWidget {
                     Hero(
                       tag: 'nazrin-cover',
                       child: CoverArtView(
-                        bytes: player.coverBytes,
-                        previousBytes: player.previousCoverBytes,
+                        bytes: player.isCurrentModule ? null : player.coverBytes,
+                        previousBytes: player.isCurrentModule
+                            ? null
+                            : player.previousCoverBytes,
                         size: 48,
                         usePlayerPalette: true,
                         fallbackColor: AppTheme.missingCover,
-                        formatBadge: (player.coverBytes == null ||
+                        formatBadge: (player.isCurrentModule ||
+                                player.coverBytes == null ||
                                 player.coverBytes!.isEmpty)
                             ? player.formatBadge
                             : null,

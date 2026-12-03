@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:typed_data';
 
 import 'package:material_ui/material_ui.dart';
@@ -42,6 +43,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
   bool _loading = true;
   String? _error;
   Uint8List? _folderCover;
+  bool _coverLoading = false;
 
   String? get _share => widget.share ?? widget.server.share;
 
@@ -55,6 +57,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
     setState(() {
       _loading = true;
       _error = null;
+      _folderCover = null;
     });
     try {
       final state = context.read<AppState>();
@@ -65,7 +68,6 @@ class _BrowserScreenState extends State<BrowserScreen> {
           password: password,
         );
         _entries = [];
-        _folderCover = null;
       } else if (widget.server.isSmb) {
         _entries = await state.smb.listDirectory(
           server: widget.server,
@@ -73,26 +75,44 @@ class _BrowserScreenState extends State<BrowserScreen> {
           share: _share!,
           path: widget.path,
         );
-        _folderCover = await CoverArtService.instance.coverForFolder(
-          serverId: widget.server.id,
-          folderPath: widget.path,
-          share: _share,
-        );
       } else {
         _entries = await state.ftp.listDirectory(
           server: widget.server,
           password: password,
           path: widget.path,
         );
-        _folderCover = await CoverArtService.instance.coverForFolder(
-          serverId: widget.server.id,
-          folderPath: widget.path,
-        );
       }
     } catch (error) {
       _error = '$error';
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted) {
+        setState(() => _loading = false);
+        // Covers after the list is visible — force refresh so stale misses retry.
+        unawaited(_loadFolderCover());
+      }
+    }
+  }
+
+  Future<void> _loadFolderCover() async {
+    if (widget.server.isSmb && (_share == null || _share!.isEmpty)) return;
+    if (_entries.every((e) => e.isDirectory)) return;
+    setState(() => _coverLoading = true);
+    try {
+      CoverArtService.instance.invalidateMisses();
+      final bytes = await CoverArtService.instance.coverForFolder(
+        serverId: widget.server.id,
+        folderPath: widget.path,
+        share: _share,
+        force: true,
+      );
+      if (!mounted) return;
+      setState(() {
+        _folderCover = bytes;
+        _coverLoading = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _coverLoading = false);
     }
   }
 
@@ -166,6 +186,17 @@ class _BrowserScreenState extends State<BrowserScreen> {
       appBar: AppBar(
         title: Text(title),
         actions: [
+          if (_coverLoading)
+            const Padding(
+              padding: EdgeInsets.only(right: 8),
+              child: Center(
+                child: SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+              ),
+            ),
           IconButton(
             onPressed: _loading ? null : _load,
             icon: const Icon(Icons.refresh_rounded),

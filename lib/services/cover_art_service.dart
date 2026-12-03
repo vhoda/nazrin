@@ -111,7 +111,25 @@ class CoverArtService {
     final scratch = Directory(p.join(dir.path, 'nazrin_cover_scratch'));
     await scratch.create(recursive: true);
 
-    for (final name in coverNames) {
+    // Prefer common names first so folder lists fill covers quickly.
+    const preferred = [
+      'cover.jpg',
+      'cover.jpeg',
+      'cover.png',
+      'folder.jpg',
+      'folder.jpeg',
+      'folder.png',
+      'front.jpg',
+      'front.png',
+      'AlbumArt.jpg',
+      'albumart.jpg',
+    ];
+    final ordered = <String>[
+      ...preferred,
+      ...coverNames.where((n) => !preferred.contains(n)),
+    ];
+
+    for (final name in ordered) {
       final remote = joinRemotePath(folderPath, name);
       final local = File(
         p.join(scratch.path, '${key.hashCode.abs()}_$name'),
