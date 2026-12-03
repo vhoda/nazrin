@@ -1,7 +1,7 @@
 name: iosplayer
 description: Nazrin — remote audio player with wide codecs and SMB/FTP for iOS and Android.
 publish_to: 'none'
-version: 1.2.5+8
+version: 1.2.6+9
 
 environment:
   sdk: ^3.14.0

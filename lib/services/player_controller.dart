@@ -156,23 +156,7 @@ class PlayerController extends ChangeNotifier {
         notifyListeners();
       }),
       _player!.stream.playlist.listen((playlist) {
-        if (playlist.index != index &&
-            playlist.index >= 0 &&
-            playlist.index < queue.length) {
-          _commitHistory();
-          index = playlist.index;
-          lastPlayed = queue[index];
-          switchingTrack = true;
-          _beginCoverTransition(forTrack: queue[index]);
-          metadata = {};
-          fileFormat = null;
-          _stableBitrate = null;
-          audioBitrate = null;
-          sampleRate = null;
-          unawaited(_prefetchAround());
-          unawaited(_loadFolderCover(queue[index]));
-          notifyListeners();
-        }
+        _onPlaylistChanged(playlist);
       }),
       _player!.stream.error.listen((error) {
         final text = error.toString();
@@ -304,6 +288,8 @@ class PlayerController extends ChangeNotifier {
     audioBitrate = null;
     _stableBitrate = null;
     sampleRate = null;
+    position = Duration.zero;
+    duration = Duration.zero;
     buffering = true;
     // Footer / now-playing appear immediately, before network work.
     notifyListeners();
@@ -319,7 +305,7 @@ class PlayerController extends ChangeNotifier {
       notifyListeners();
       unawaited(persistSession());
 
-      unawaited(_fillPlaylistAround(gen));
+      unawaited(_ensurePlaylistAhead(gen));
       unawaited(_prefetchAround());
     } catch (error) {
       if (gen != _playGeneration) return;
@@ -338,28 +324,76 @@ class PlayerController extends ChangeNotifier {
     return path != null && isModuleFile(path);
   }
 
-  Future<void> _fillPlaylistAround(int gen) async {
+  /// Resolve our queue index from Media.extras — never trust mpv playlist
+  /// indices (they drift when entries are inserted/appended).
+  int? _queueIndexForMedia(Media? media) {
+    if (media == null) return null;
+    final extras = media.extras;
+    final trackId = extras?['trackId']?.toString();
+    if (trackId != null && trackId.isNotEmpty) {
+      final byId = queue.indexWhere((t) => t.id == trackId);
+      if (byId >= 0) return byId;
+    }
+    final path = extras?['path']?.toString();
+    if (path != null && path.isNotEmpty) {
+      final byPath = queue.indexWhere((t) => t.path == path);
+      if (byPath >= 0) return byPath;
+    }
+    return null;
+  }
+
+  void _onPlaylistChanged(Playlist playlist) {
+    final newIndex = _queueIndexForMedia(playlist.current);
+    if (newIndex != null && newIndex != index) {
+      _commitHistory();
+      index = newIndex;
+      lastPlayed = queue[index];
+      switchingTrack = true;
+      _beginCoverTransition(forTrack: queue[index]);
+      metadata = {};
+      fileFormat = null;
+      _stableBitrate = null;
+      audioBitrate = null;
+      sampleRate = null;
+      position = Duration.zero;
+      unawaited(_prefetchAround());
+      unawaited(_loadFolderCover(queue[index]));
+      notifyListeners();
+    }
+    // Keep a few tracks ahead in mpv so next/auto-advance never hits a dead end.
+    unawaited(_ensurePlaylistAhead(_playGeneration));
+  }
+
+  Future<void> _ensurePlaylistAhead(int gen) async {
+    if (_player == null || queue.isEmpty || index < 0) return;
     try {
-      // Only prepare a couple ahead/behind so module decode stays bounded.
-      final ahead = <int>[];
-      for (var i = 1; i <= 2; i++) {
-        final next = index + i;
-        if (next < queue.length) ahead.add(next);
+      final loadedPaths = <String>{};
+      final items = _player!.state.playback.playlist.items;
+      for (final media in items) {
+        final path = media.extras?['path']?.toString();
+        if (path != null && path.isNotEmpty) loadedPaths.add(path);
       }
-      for (final i in ahead) {
+
+      // Never insert(0): that shifts mpv indices and desyncs titles.
+      for (var step = 1; step <= 3; step++) {
         if (gen != _playGeneration) return;
-        final media = await _mediaFor(queue[i]);
+        final next = index + step;
+        if (next >= queue.length) break;
+        final track = queue[next];
+        if (loadedPaths.contains(track.path)) continue;
+        final media = await _mediaFor(track);
         if (gen != _playGeneration) return;
         await _player!.add(media);
+        loadedPaths.add(track.path);
       }
-      if (index > 0) {
-        if (gen != _playGeneration) return;
-        final media = await _mediaFor(queue[index - 1]);
-        if (gen != _playGeneration) return;
-        await _player!.insert(0, media);
+    } catch (error) {
+      // Current track already playing; surface module/decode failures once.
+      final text = _friendlyError(error);
+      if (text.toLowerCase().contains('decodificar') ||
+          text.toLowerCase().contains('módulo') ||
+          text.toLowerCase().contains('module')) {
+        onUserError?.call(text);
       }
-    } catch (_) {
-      // Best-effort queue fill; current track already playing.
     }
   }
 
@@ -424,10 +458,22 @@ class PlayerController extends ChangeNotifier {
   }
 
   Future<void> next() async {
+    if (queue.isEmpty || index < 0) return;
     _commitHistory();
     switchingTrack = true;
     notifyListeners();
-    await _player?.next(force: true);
+    final moved = await _player?.next(force: true) ?? false;
+    if (!moved) {
+      // mpv playlist ended (we only keep a short ahead window).
+      if (index + 1 < queue.length) {
+        await playTracks(queue, startIndex: index + 1);
+      } else {
+        switchingTrack = false;
+        notifyListeners();
+      }
+    } else {
+      unawaited(_ensurePlaylistAhead(_playGeneration));
+    }
   }
 
   Future<void> previous() async {
@@ -435,10 +481,20 @@ class PlayerController extends ChangeNotifier {
       await seek(Duration.zero);
       return;
     }
+    if (queue.isEmpty || index < 0) return;
     _commitHistory();
     switchingTrack = true;
     notifyListeners();
-    await _player?.previous(force: true);
+    final moved = await _player?.previous(force: true) ?? false;
+    if (!moved) {
+      // No previous entry in the short mpv window — reopen from our queue.
+      if (index > 0) {
+        await playTracks(queue, startIndex: index - 1);
+      } else {
+        switchingTrack = false;
+        notifyListeners();
+      }
+    }
   }
 
   Future<void> toggleShuffle() async {
@@ -532,35 +588,39 @@ class PlayerController extends ChangeNotifier {
 
   String get displayTitle {
     final track = current ?? lastPlayed;
-    if (isCurrentModule) {
-      return track?.title.isNotEmpty == true
-          ? track!.title
-          : titleFromFileName(track?.path ?? '');
-    }
+    if (track == null) return '';
+    // Always prefer our queue title so UI tracks the selected song even when
+    // mpv still reports tags from a previous/demuxed file (WAV modules).
+    if (track.title.trim().isNotEmpty) return track.title.trim();
+    if (isCurrentModule) return titleFromFileName(track.path);
     final meta = _meta('title');
-    if (meta.isNotEmpty && meta != track?.path) return meta;
+    if (meta.isNotEmpty && meta != track.path && meta != fileNameOf(track.path)) {
+      return meta;
+    }
     final mediaTitle = _meta('media-title');
-    if (mediaTitle.isNotEmpty && mediaTitle != track?.path) return mediaTitle;
-    return track?.title ?? '';
+    if (mediaTitle.isNotEmpty &&
+        mediaTitle != track.path &&
+        mediaTitle != fileNameOf(track.path)) {
+      return mediaTitle;
+    }
+    return titleFromFileName(track.path);
   }
 
   String get displayArtist {
     final track = current ?? lastPlayed;
+    if (track == null) return '';
     if (isCurrentModule) {
       return displayFileName;
     }
+    final fromTrack = track.artist?.trim();
+    if (fromTrack != null && fromTrack.isNotEmpty) return fromTrack;
     for (final key in ['artist', 'album_artist', 'albumartist', 'composer']) {
       final value = _meta(key);
       if (value.isNotEmpty) return value;
     }
-    final fromTrack = track?.artist?.trim();
-    if (fromTrack != null && fromTrack.isNotEmpty) return fromTrack;
-    final path = track?.path;
-    if (path != null) {
-      final parsed = parseTrackName(fileNameOf(path));
-      if (parsed.artist != null && parsed.artist!.isNotEmpty) {
-        return parsed.artist!;
-      }
+    final parsed = parseTrackName(fileNameOf(track.path));
+    if (parsed.artist != null && parsed.artist!.isNotEmpty) {
+      return parsed.artist!;
     }
     return '';
   }

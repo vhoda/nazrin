@@ -14,7 +14,9 @@ class ModuleTranscoder {
 
   static bool _ready = false;
   static final Map<String, String> _readyWavs = {};
-  static const int _maxCached = 3;
+  /// Keep enough WAVs for current ± a few ahead/behind without deleting
+  /// files still referenced by the mpv playlist.
+  static const int _maxCached = 8;
 
   static Future<void> ensureReady() async {
     if (_ready) return;
