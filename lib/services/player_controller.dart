@@ -323,8 +323,9 @@ class PlayerController extends ChangeNotifier {
       unawaited(_prefetchAround());
     } catch (error) {
       if (gen != _playGeneration) return;
-      errorMessage = '$error';
-      onUserError?.call('$error');
+      final text = _friendlyError(error);
+      errorMessage = text;
+      onUserError?.call(text);
       buffering = false;
       switchingTrack = false;
       notifyListeners();
@@ -482,10 +483,22 @@ class PlayerController extends ChangeNotifier {
       }
       unawaited(refreshCovers());
     } catch (error) {
-      errorMessage = '$error';
-      onUserError?.call('$error');
+      final text = _friendlyError(error);
+      errorMessage = text;
+      onUserError?.call(text);
       notifyListeners();
     }
+  }
+
+  String _friendlyError(Object error) {
+    var text = '$error';
+    if (text.startsWith('Bad state: ')) {
+      text = text.substring(11);
+    }
+    if (text.length > 220) {
+      text = '${text.substring(0, 220)}…';
+    }
+    return text;
   }
 
   void _scheduleSessionPersist() {
@@ -564,9 +577,36 @@ class PlayerController extends ChangeNotifier {
 
   String get displayFormat {
     final ext = extensionOf((current ?? lastPlayed)?.path ?? '');
-    if (isCurrentModule && ext.isNotEmpty) return ext.toUpperCase();
-    return fileFormat?.toUpperCase() ??
-        (ext.isEmpty ? '' : ext.toUpperCase());
+    // Prefer the real file extension. mpv's fileFormat often returns a demuxer
+    // alias list like "MOV,MP4,M4A,3GP,3G2,MJ2" which is not useful in UI.
+    if (ext.isNotEmpty) return ext.toUpperCase();
+    final fmt = (fileFormat ?? '').trim();
+    if (fmt.isEmpty) return '';
+    if (fmt.contains(',')) {
+      final parts = fmt
+          .split(',')
+          .map((e) => e.trim())
+          .where((e) => e.isNotEmpty)
+          .toList();
+      const preferred = {
+        'M4A',
+        'MP3',
+        'FLAC',
+        'OGG',
+        'OPUS',
+        'WAV',
+        'AAC',
+        'ALAC',
+        'MP4',
+        'AIFF',
+      };
+      for (final part in parts) {
+        final upper = part.toUpperCase();
+        if (preferred.contains(upper)) return upper;
+      }
+      return parts.first.toUpperCase();
+    }
+    return fmt.toUpperCase();
   }
 
   /// Stable tech line (no bitrate flicker). Bitrate is separate.

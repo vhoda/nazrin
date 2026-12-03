@@ -24,12 +24,23 @@ class ModuleTranscoder {
 
   static bool isModule(String path) => isModuleFile(path);
 
-  static String _keyFor(File moduleFile) =>
-      '${moduleFile.path.hashCode.abs()}_${p.basename(moduleFile.path)}';
+  static String _keyFor(File moduleFile) {
+    final stem = p
+        .basenameWithoutExtension(moduleFile.path)
+        .replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');
+    final short = stem.length > 40 ? stem.substring(0, 40) : stem;
+    return '${moduleFile.path.hashCode.abs()}_$short';
+  }
 
-  /// Convert [moduleFile] to a reusable short-lived WAV. Safe across playlist adds.
+  /// Convert [moduleFile] to a reusable short-lived WAV.
   static Future<File> toWav(File moduleFile) async {
     await ensureReady();
+    if (!await moduleFile.exists() || await moduleFile.length() == 0) {
+      throw StateError(
+        'Módulo vacío o ausente: ${p.basename(moduleFile.path)}',
+      );
+    }
+
     final key = _keyFor(moduleFile);
     final existingPath = _readyWavs[key];
     if (existingPath != null) {
@@ -41,40 +52,139 @@ class ModuleTranscoder {
     }
 
     final dir = await getTemporaryDirectory();
-    final out = File(
-      p.join(dir.path, 'nazrin_modules_lru', '$key.wav'),
-    );
-    await out.parent.create(recursive: true);
+    final work = Directory(p.join(dir.path, 'nazrin_modules_lru'));
+    await work.create(recursive: true);
 
+    final out = File(p.join(work.path, '$key.wav'));
     if (await out.exists() && await out.length() > 0) {
-      _touch(key, out.path);
+      await _touch(key, out.path);
       return out;
     }
 
-    final part = File('${out.path}.part');
-    if (await part.exists()) {
-      await part.delete();
+    // Short ASCII paths: argument lists (not shell strings) avoid iOS quoting bugs.
+    final ext = extensionOf(moduleFile.path);
+    final stagingIn =
+        File(p.join(work.path, 'in_$key.${ext.isEmpty ? 'mod' : ext}'));
+    final stagingOut = File(p.join(work.path, 'out_$key.wav'));
+    await moduleFile.copy(stagingIn.path);
+
+    final attempts = <List<String>>[
+      // Minimal auto-detect (recommended path for audio+libopenmpt builds).
+      [
+        '-hide_banner',
+        '-nostdin',
+        '-y',
+        '-i',
+        stagingIn.path,
+        '-vn',
+        '-c:a',
+        'pcm_s16le',
+        stagingOut.path,
+      ],
+      // Force libopenmpt + default subsong (auto).
+      [
+        '-hide_banner',
+        '-nostdin',
+        '-y',
+        '-f',
+        'libopenmpt',
+        '-subsong',
+        'auto',
+        '-i',
+        stagingIn.path,
+        '-vn',
+        '-c:a',
+        'pcm_s16le',
+        '-ar',
+        '48000',
+        '-ac',
+        '2',
+        stagingOut.path,
+      ],
+      // Force libopenmpt without layout/rate overrides.
+      [
+        '-hide_banner',
+        '-nostdin',
+        '-y',
+        '-f',
+        'libopenmpt',
+        '-i',
+        stagingIn.path,
+        '-c:a',
+        'pcm_s16le',
+        stagingOut.path,
+      ],
+      // Fallback: libmodplug.
+      [
+        '-hide_banner',
+        '-nostdin',
+        '-y',
+        '-f',
+        'libmodplug',
+        '-i',
+        stagingIn.path,
+        '-vn',
+        '-c:a',
+        'pcm_s16le',
+        '-ar',
+        '48000',
+        '-ac',
+        '2',
+        stagingOut.path,
+      ],
+    ];
+
+    final errors = <String>[];
+    for (var i = 0; i < attempts.length; i++) {
+      final args = attempts[i];
+      try {
+        if (await stagingOut.exists()) {
+          await stagingOut.delete();
+        }
+        final session =
+            await FFmpegKit.createSessionFromArguments(args).executeAsync();
+        final code = session.getReturnCode();
+        if (ReturnCode.isSuccess(code) &&
+            await stagingOut.exists() &&
+            await stagingOut.length() > 0) {
+          if (await out.exists()) {
+            await out.delete();
+          }
+          await stagingOut.rename(out.path);
+          try {
+            await stagingIn.delete();
+          } catch (_) {}
+          await _touch(key, out.path);
+          return out;
+        }
+        errors.add(_sessionError(i + 1, code, session));
+      } catch (error) {
+        errors.add('try${i + 1}: $error');
+      }
     }
 
-    final input = moduleFile.path.replaceAll('"', r'\"');
-    final output = part.path.replaceAll('"', r'\"');
-    final session = await FFmpegKit.executeAsync(
-      '-hide_banner -y -i "$input" -vn -acodec pcm_s16le -ar 48000 -ac 2 "$output"',
+    try {
+      if (await stagingIn.exists()) await stagingIn.delete();
+      if (await stagingOut.exists()) await stagingOut.delete();
+    } catch (_) {}
+
+    final detail = errors.isEmpty ? 'sin detalle' : errors.last;
+    throw StateError(
+      'No se pudo decodificar ${p.basename(moduleFile.path)} ($detail)',
     );
-    final code = session.getReturnCode();
-    if (!ReturnCode.isSuccess(code) ||
-        !await part.exists() ||
-        await part.length() == 0) {
-      throw StateError(
-        'OpenMPT/FFmpeg failed for ${moduleFile.path} (code $code)',
-      );
-    }
-    if (await out.exists()) {
-      await out.delete();
-    }
-    await part.rename(out.path);
-    await _touch(key, out.path);
-    return out;
+  }
+
+  static String _sessionError(int tryIndex, int code, FFmpegSession session) {
+    final logs = (session.getLogsAsString() ?? session.getOutput() ?? '')
+        .trim()
+        .replaceAll(RegExp(r'\s+'), ' ');
+    final stack = (session.getFailStackTrace() ?? '').trim();
+    final tail = logs.isEmpty
+        ? (stack.isEmpty
+            ? ''
+            : ': ${stack.length > 180 ? stack.substring(stack.length - 180) : stack}')
+        : ': ${logs.length > 220 ? logs.substring(logs.length - 220) : logs}';
+    return 'try$tryIndex code $code$tail';
   }
 
   static Future<void> _touch(String key, String path) async {
@@ -95,7 +205,11 @@ class ModuleTranscoder {
     _readyWavs.clear();
     try {
       final dir = await getTemporaryDirectory();
-      for (final name in ['nazrin_modules_lru', 'nazrin_modules_ephemeral', 'nazrin_modules']) {
+      for (final name in [
+        'nazrin_modules_lru',
+        'nazrin_modules_ephemeral',
+        'nazrin_modules',
+      ]) {
         final folder = Directory(p.join(dir.path, name));
         if (await folder.exists()) {
           await folder.delete(recursive: true);
