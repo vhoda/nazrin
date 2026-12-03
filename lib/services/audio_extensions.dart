@@ -45,6 +45,19 @@ bool isModuleFile(String name) {
   return modules.contains(extensionOf(name));
 }
 
+/// Game/chip formats that mpv usually cannot demux — decode via FFmpeg/libgme.
+bool isChipFile(String name) {
+  const chips = {
+    'vgm', 'vgz', 'gym', 'nsf', 'nsfe', 'spc', 'gbs', 'ay', 'sap', 'hes', 'kss',
+    'sid',
+  };
+  return chips.contains(extensionOf(name));
+}
+
+/// Formats that must be converted to WAV before mpv playback.
+bool needsWavTranscode(String name) =>
+    isModuleFile(name) || isChipFile(name);
+
 bool isCoverFile(String name) {
   final lower = name.toLowerCase();
   if (coverNames.contains(lower)) return true;

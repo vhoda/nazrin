@@ -6,7 +6,7 @@ import 'package:path_provider/path_provider.dart';
 
 import 'audio_extensions.dart';
 
-/// Decodes tracker modules to WAV for mpv (libopenmpt is not in mpv's FFmpeg).
+/// Decodes tracker/chip files to WAV for mpv (no libopenmpt/libgme in mpv).
 /// Keeps a tiny LRU of converted files so playlist next/prev does not delete
 /// the currently playing WAV.
 class ModuleTranscoder {
@@ -24,7 +24,7 @@ class ModuleTranscoder {
     _ready = true;
   }
 
-  static bool isModule(String path) => isModuleFile(path);
+  static bool isModule(String path) => needsWavTranscode(path);
 
   static String _keyFor(File moduleFile) {
     final stem = p
@@ -39,7 +39,7 @@ class ModuleTranscoder {
     await ensureReady();
     if (!await moduleFile.exists() || await moduleFile.length() == 0) {
       throw StateError(
-        'Módulo vacío o ausente: ${p.basename(moduleFile.path)}',
+        'Archivo vacío o ausente: ${p.basename(moduleFile.path)}',
       );
     }
 
@@ -70,8 +70,43 @@ class ModuleTranscoder {
     final stagingOut = File(p.join(work.path, 'out_$key.wav'));
     await moduleFile.copy(stagingIn.path);
 
+    final chip = isChipFile(moduleFile.path);
     final attempts = <List<String>>[
-      // Minimal auto-detect (recommended path for audio+libopenmpt builds).
+      if (chip) ...[
+        // VGZ/VGM and other chip formats via Game Music Emu.
+        [
+          '-hide_banner',
+          '-nostdin',
+          '-y',
+          '-f',
+          'libgme',
+          '-i',
+          stagingIn.path,
+          '-vn',
+          '-c:a',
+          'pcm_s16le',
+          '-ar',
+          '44100',
+          '-ac',
+          '2',
+          stagingOut.path,
+        ],
+        [
+          '-hide_banner',
+          '-nostdin',
+          '-y',
+          '-f',
+          'libgme',
+          '-track_index',
+          '0',
+          '-i',
+          stagingIn.path,
+          '-c:a',
+          'pcm_s16le',
+          stagingOut.path,
+        ],
+      ],
+      // Minimal auto-detect.
       [
         '-hide_banner',
         '-nostdin',
@@ -83,56 +118,56 @@ class ModuleTranscoder {
         'pcm_s16le',
         stagingOut.path,
       ],
-      // Force libopenmpt + default subsong (auto).
-      [
-        '-hide_banner',
-        '-nostdin',
-        '-y',
-        '-f',
-        'libopenmpt',
-        '-subsong',
-        'auto',
-        '-i',
-        stagingIn.path,
-        '-vn',
-        '-c:a',
-        'pcm_s16le',
-        '-ar',
-        '48000',
-        '-ac',
-        '2',
-        stagingOut.path,
-      ],
-      // Force libopenmpt without layout/rate overrides.
-      [
-        '-hide_banner',
-        '-nostdin',
-        '-y',
-        '-f',
-        'libopenmpt',
-        '-i',
-        stagingIn.path,
-        '-c:a',
-        'pcm_s16le',
-        stagingOut.path,
-      ],
-      // Fallback: libmodplug.
-      [
-        '-hide_banner',
-        '-nostdin',
-        '-y',
-        '-f',
-        'libmodplug',
-        '-i',
-        stagingIn.path,
-        '-vn',
-        '-c:a',
-        'pcm_s16le',
-        '-ar',
-        '48000',
-        '-ac',
-        '2',
-        stagingOut.path,
+      if (!chip) ...[
+        // Force libopenmpt + default subsong (auto).
+        [
+          '-hide_banner',
+          '-nostdin',
+          '-y',
+          '-f',
+          'libopenmpt',
+          '-subsong',
+          'auto',
+          '-i',
+          stagingIn.path,
+          '-vn',
+          '-c:a',
+          'pcm_s16le',
+          '-ar',
+          '48000',
+          '-ac',
+          '2',
+          stagingOut.path,
+        ],
+        [
+          '-hide_banner',
+          '-nostdin',
+          '-y',
+          '-f',
+          'libopenmpt',
+          '-i',
+          stagingIn.path,
+          '-c:a',
+          'pcm_s16le',
+          stagingOut.path,
+        ],
+        [
+          '-hide_banner',
+          '-nostdin',
+          '-y',
+          '-f',
+          'libmodplug',
+          '-i',
+          stagingIn.path,
+          '-vn',
+          '-c:a',
+          'pcm_s16le',
+          '-ar',
+          '48000',
+          '-ac',
+          '2',
+          stagingOut.path,
+        ],
       ],
     ];
 

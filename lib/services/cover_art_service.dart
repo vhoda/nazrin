@@ -33,7 +33,7 @@ class CoverArtService {
 
   Future<Uint8List?> coverForTrack(TrackItem track) {
     // Modules never show folder art — UI uses format pill instead.
-    if (isModuleFile(track.path)) return Future.value(null);
+    if (needsWavTranscode(track.path)) return Future.value(null);
     final folder = parentRemotePath(track.path);
     return coverForFolder(
       serverId: track.serverId,

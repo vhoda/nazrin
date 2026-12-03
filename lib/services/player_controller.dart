@@ -248,7 +248,8 @@ class PlayerController extends ChangeNotifier {
   }
 
   void _beginCoverTransition({TrackItem? forTrack, TrackItem? fromTrack}) {
-    final nextIsModule = forTrack != null && isModuleFile(forTrack.path);
+    final nextIsModule =
+        forTrack != null && needsWavTranscode(forTrack.path);
     if (nextIsModule) {
       // Modules: no blurred previous cover — solid fallback + format pill.
       previousCoverBytes = null;
@@ -271,7 +272,7 @@ class PlayerController extends ChangeNotifier {
   }
 
   Future<void> _loadFolderCover(TrackItem track, {bool force = false}) async {
-    if (isModuleFile(track.path)) {
+    if (needsWavTranscode(track.path)) {
       coverBytes = null;
       previousCoverBytes = null;
       notifyListeners();
@@ -373,7 +374,8 @@ class PlayerController extends ChangeNotifier {
 
   bool get isCurrentModule {
     final path = (current ?? lastPlayed)?.path;
-    return path != null && isModuleFile(path);
+    // Modules + chip (vgz/vgm/…) share the WAV-transcode + pill UI path.
+    return path != null && needsWavTranscode(path);
   }
 
   /// Resolve our queue index from Media.extras — never trust mpv playlist
@@ -451,11 +453,11 @@ class PlayerController extends ChangeNotifier {
   }
 
   Future<Media> _mediaFor(TrackItem track) async {
-    final isModule = isModuleFile(track.path);
+    final needsWav = needsWavTranscode(track.path);
     late final Uri uri;
 
-    if (isModule) {
-      // mpv's FFmpeg has no libopenmpt — decode ahead of time to a small LRU WAV.
+    if (needsWav) {
+      // mpv lacks libopenmpt/libgme — decode ahead of time to a small LRU WAV.
       final local = await _prefetch.ensureLocal(track);
       final wav = await ModuleTranscoder.toWav(local);
       uri = Uri.file(wav.path);
@@ -515,7 +517,8 @@ class PlayerController extends ChangeNotifier {
       return true;
     }
     // Module WAV decode + short mpv windows race when skipping fast.
-    return isModuleFile(queue[from].path) || isModuleFile(queue[to].path);
+    return needsWavTranscode(queue[from].path) ||
+        needsWavTranscode(queue[to].path);
   }
 
   Future<void> next() async {
