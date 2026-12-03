@@ -13,13 +13,49 @@ import '../widgets/cover_placeholder.dart';
 import '../widgets/inset_group.dart';
 import '../widgets/playing_indicator.dart';
 
-class QueueScreen extends StatelessWidget {
+class QueueScreen extends StatefulWidget {
   const QueueScreen({super.key});
+
+  @override
+  State<QueueScreen> createState() => _QueueScreenState();
+}
+
+class _QueueScreenState extends State<QueueScreen> {
+  final _scroll = ScrollController();
+  int? _lastScrolledIndex;
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  void _scrollToActive(int index) {
+    if (_lastScrolledIndex == index) return;
+    _lastScrolledIndex = index;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scroll.hasClients || index < 0) return;
+      const approxTile = 72.0;
+      final target = (index * approxTile).clamp(
+        0.0,
+        _scroll.position.maxScrollExtent,
+      );
+      _scroll.animateTo(
+        target,
+        duration: const Duration(milliseconds: 420),
+        curve: Curves.easeOutCubic,
+      );
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
     final player = context.watch<PlayerController>();
     final s = AppStrings.of(context);
+    if (player.queue.isNotEmpty && player.index >= 0) {
+      _scrollToActive(player.index);
+    }
+
     return Scaffold(
       appBar: AppBar(
         title: Text(s.queue),
@@ -27,9 +63,12 @@ class QueueScreen extends StatelessWidget {
       ),
       body: player.queue.isEmpty
           ? Center(child: Text(s.emptyQueue))
-          : ListView(
-              children: [
-                InsetGroup(
+          : ListView.builder(
+              controller: _scroll,
+              padding: const EdgeInsets.only(bottom: 100),
+              itemCount: 1,
+              itemBuilder: (context, _) {
+                return InsetGroup(
                   children: [
                     for (var i = 0; i < player.queue.length; i++)
                       _QueueTile(
@@ -41,9 +80,8 @@ class QueueScreen extends StatelessWidget {
                         onTap: () => player.jumpTo(i),
                       ),
                   ],
-                ),
-                const SizedBox(height: 100),
-              ],
+                );
+              },
             ),
     );
   }
@@ -132,9 +170,12 @@ class _QueueTileState extends State<_QueueTile> {
     return InsetTile(
       title: _title,
       subtitle: _artist,
+      tileColor: widget.active
+          ? AppTheme.playerPrimary.withValues(alpha: 0.16)
+          : null,
       titleColor: widget.active ? AppTheme.playerPrimarySoft : null,
       subtitleColor: widget.active
-          ? AppTheme.playerPrimary.withValues(alpha: 0.85)
+          ? AppTheme.playerPrimarySoft.withValues(alpha: 0.85)
           : null,
       leading: CoverArtView(
         bytes: _bytes,

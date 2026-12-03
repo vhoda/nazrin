@@ -37,6 +37,7 @@ class BrowserScreen extends StatefulWidget {
 
 class _BrowserScreenState extends State<BrowserScreen> {
   final _uuid = const Uuid();
+  final _scroll = ScrollController();
 
   List<String> _shares = [];
   List<RemoteEntry> _entries = [];
@@ -44,6 +45,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
   String? _error;
   Uint8List? _folderCover;
   bool _coverLoading = false;
+  String? _lastScrolledPath;
 
   String? get _share => widget.share ?? widget.server.share;
 
@@ -51,6 +53,32 @@ class _BrowserScreenState extends State<BrowserScreen> {
   void initState() {
     super.initState();
     _load();
+  }
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  void _scrollToPlaying(String? path) {
+    if (path == null || path.isEmpty || path == _lastScrolledPath) return;
+    final idx = _entries.indexWhere((e) => !e.isDirectory && e.path == path);
+    if (idx < 0) return;
+    _lastScrolledPath = path;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scroll.hasClients) return;
+      const approxTile = 72.0;
+      final target = (idx * approxTile).clamp(
+        0.0,
+        _scroll.position.maxScrollExtent,
+      );
+      _scroll.animateTo(
+        target,
+        duration: const Duration(milliseconds: 420),
+        curve: Curves.easeOutCubic,
+      );
+    });
   }
 
   Future<void> _load() async {
@@ -176,6 +204,15 @@ class _BrowserScreenState extends State<BrowserScreen> {
   @override
   Widget build(BuildContext context) {
     final s = AppStrings.of(context);
+    final player = context.watch<PlayerController>();
+    final playingPath = player.current?.path ?? player.lastPlayed?.path;
+    final playingServer = player.current?.serverId ?? player.lastPlayed?.serverId;
+    final highlightPath =
+        playingServer == widget.server.id ? playingPath : null;
+    if (!_loading && _error == null && highlightPath != null) {
+      _scrollToPlaying(highlightPath);
+    }
+
     final title = widget.server.isSmb && (_share == null || _share!.isEmpty)
         ? s.shares
         : (widget.path.isEmpty
@@ -238,6 +275,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
                       ],
                     )
                   : ListView(
+                      controller: _scroll,
                       children: [
                         InsetGroup(
                           children: [
@@ -249,6 +287,20 @@ class _BrowserScreenState extends State<BrowserScreen> {
                                 subtitle: entry.isDirectory
                                     ? s.folder
                                     : _subtitleFor(entry, s),
+                                tileColor: !entry.isDirectory &&
+                                        entry.path == highlightPath
+                                    ? AppTheme.playerPrimary
+                                        .withValues(alpha: 0.16)
+                                    : null,
+                                titleColor: !entry.isDirectory &&
+                                        entry.path == highlightPath
+                                    ? AppTheme.playerPrimarySoft
+                                    : null,
+                                subtitleColor: !entry.isDirectory &&
+                                        entry.path == highlightPath
+                                    ? AppTheme.playerPrimarySoft
+                                        .withValues(alpha: 0.85)
+                                    : null,
                                 leading: entry.isDirectory
                                     ? const Icon(Icons.folder_rounded)
                                     : CoverArtView(

@@ -204,12 +204,23 @@ class PlayerController extends ChangeNotifier {
     return '.${fmt.split('/').last.toLowerCase()}';
   }
 
-  void _beginCoverTransition({TrackItem? forTrack}) {
+  void _beginCoverTransition({TrackItem? forTrack, TrackItem? fromTrack}) {
     final nextIsModule = forTrack != null && isModuleFile(forTrack.path);
     if (nextIsModule) {
       // Modules: no blurred previous cover — solid fallback + format pill.
       previousCoverBytes = null;
       coverBytes = null;
+      return;
+    }
+    final prev = fromTrack;
+    // Same album folder: keep the cover — avoids reload flash on next/auto-advance.
+    if (prev != null &&
+        forTrack != null &&
+        prev.serverId == forTrack.serverId &&
+        parentRemotePath(prev.path) == parentRemotePath(forTrack.path) &&
+        coverBytes != null &&
+        coverBytes!.isNotEmpty) {
+      previousCoverBytes = null;
       return;
     }
     if (coverBytes != null && coverBytes!.isNotEmpty) {
@@ -220,8 +231,23 @@ class PlayerController extends ChangeNotifier {
 
   void _setCover(Uint8List bytes) {
     if (isCurrentModule) return;
+    // Skip identical payloads so auto-advance does not flash the same art.
+    if (coverBytes != null &&
+        coverBytes!.length == bytes.length &&
+        _listEquals(coverBytes!, bytes)) {
+      return;
+    }
     coverBytes = bytes;
     notifyListeners();
+  }
+
+  bool _listEquals(Uint8List a, Uint8List b) {
+    if (identical(a, b)) return true;
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i += 64) {
+      if (a[i] != b[i]) return false;
+    }
+    return a.length < 2 || a[a.length - 1] == b[b.length - 1];
   }
 
   Future<void> _loadFolderCover(TrackItem track, {bool force = false}) async {
@@ -230,6 +256,15 @@ class PlayerController extends ChangeNotifier {
       previousCoverBytes = null;
       notifyListeners();
       return;
+    }
+    // Already showing this folder's art — do not clear/reload.
+    if (!force && coverBytes != null && coverBytes!.isNotEmpty) {
+      final prev = current ?? lastPlayed;
+      if (prev != null &&
+          prev.serverId == track.serverId &&
+          parentRemotePath(prev.path) == parentRemotePath(track.path)) {
+        return;
+      }
     }
     try {
       final bytes = force
@@ -277,11 +312,12 @@ class PlayerController extends ChangeNotifier {
     if (tracks.isEmpty) return;
     final gen = ++_playGeneration;
     _commitHistory();
+    final fromTrack = current;
     queue = List.of(tracks);
     index = startIndex.clamp(0, queue.length - 1);
     lastPlayed = queue[index];
     switchingTrack = true;
-    _beginCoverTransition(forTrack: queue[index]);
+    _beginCoverTransition(forTrack: queue[index], fromTrack: fromTrack);
     metadata = {};
     errorMessage = null;
     fileFormat = null;
@@ -346,10 +382,11 @@ class PlayerController extends ChangeNotifier {
     final newIndex = _queueIndexForMedia(playlist.current);
     if (newIndex != null && newIndex != index) {
       _commitHistory();
+      final fromTrack = current;
       index = newIndex;
       lastPlayed = queue[index];
       switchingTrack = true;
-      _beginCoverTransition(forTrack: queue[index]);
+      _beginCoverTransition(forTrack: queue[index], fromTrack: fromTrack);
       metadata = {};
       fileFormat = null;
       _stableBitrate = null;

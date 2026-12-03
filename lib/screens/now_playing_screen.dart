@@ -8,6 +8,7 @@ import '../services/player_controller.dart';
 import '../theme/app_theme.dart';
 import '../widgets/app_page_route.dart';
 import '../widgets/cover_placeholder.dart';
+import '../widgets/meta_placeholder.dart';
 import '../widgets/odometer_marquee.dart';
 import 'queue_screen.dart';
 
@@ -33,15 +34,21 @@ class NowPlayingScreen extends StatelessWidget {
     final value =
         player.position.inMilliseconds.clamp(0, maxMs.toInt()).toDouble();
 
+    final trackKey = player.current?.id ?? player.lastPlayed?.id ?? 'none';
+    final settling = player.switchingTrack || player.buffering;
     final title = player.displayTitle.isEmpty
         ? s.nothingPlaying
         : player.displayTitle;
+    final hasArtist = player.displayArtist.trim().isNotEmpty;
     final artist = player.isCurrentModule
         ? player.displayArtist
-        : (player.displayArtist.isEmpty
-            ? s.unknownArtist
-            : player.displayArtist);
+        : (hasArtist
+            ? player.displayArtist
+            : (settling ? '' : s.unknownArtist));
     final album = player.displayAlbum;
+    final showArtistPlaceholder = !player.isCurrentModule && !hasArtist && settling;
+    final showAlbumPlaceholder =
+        !player.isCurrentModule && album.isEmpty && settling;
     final hasCover =
         player.coverBytes != null && player.coverBytes!.isNotEmpty;
 
@@ -120,29 +127,60 @@ class NowPlayingScreen extends StatelessWidget {
                   },
                 ),
                 const SizedBox(height: 28),
-                OdometerMarquee(
-                  text: title,
-                  style: Theme.of(context).textTheme.headlineSmall?.copyWith(
-                        fontWeight: FontWeight.w800,
-                      ),
+                AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 320),
+                  switchInCurve: Curves.easeOutCubic,
+                  switchOutCurve: Curves.easeInCubic,
+                  child: OdometerMarquee(
+                    key: ValueKey('title-$trackKey'),
+                    text: title,
+                    style: Theme.of(context).textTheme.headlineSmall?.copyWith(
+                          fontWeight: FontWeight.w800,
+                        ),
+                  ),
                 ),
                 const SizedBox(height: 8),
-                OdometerMarquee(
-                  text: artist,
-                  height: 24,
-                  style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                        color: scheme.onSurfaceVariant,
-                        fontWeight: FontWeight.w600,
-                      ),
-                ),
-                if (!player.isCurrentModule && album.isNotEmpty) ...[
-                  const SizedBox(height: 4),
-                  OdometerMarquee(
-                    text: album,
-                    height: 20,
-                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                          color: scheme.onSurfaceVariant,
+                AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 320),
+                  child: showArtistPlaceholder
+                      ? const MetaPlaceholder(
+                          key: ValueKey('artist-ph'),
+                          widthFactor: 0.42,
+                          height: 18,
+                        )
+                      : OdometerMarquee(
+                          key: ValueKey('artist-$trackKey-$artist'),
+                          text: artist,
+                          height: 24,
+                          style:
+                              Theme.of(context).textTheme.titleMedium?.copyWith(
+                                    color: scheme.onSurfaceVariant,
+                                    fontWeight: FontWeight.w600,
+                                  ),
                         ),
+                ),
+                if (!player.isCurrentModule &&
+                    (album.isNotEmpty || showAlbumPlaceholder)) ...[
+                  const SizedBox(height: 4),
+                  AnimatedSwitcher(
+                    duration: const Duration(milliseconds: 320),
+                    child: showAlbumPlaceholder
+                        ? const MetaPlaceholder(
+                            key: ValueKey('album-ph'),
+                            widthFactor: 0.32,
+                            height: 14,
+                          )
+                        : OdometerMarquee(
+                            key: ValueKey('album-$trackKey-$album'),
+                            text: album,
+                            height: 20,
+                            style: Theme.of(context)
+                                .textTheme
+                                .bodyMedium
+                                ?.copyWith(
+                                  color: scheme.onSurfaceVariant,
+                                ),
+                          ),
                   ),
                 ],
                 const SizedBox(height: 22),

@@ -47,6 +47,7 @@ class InsetTile extends StatelessWidget {
     this.onTap,
     this.titleColor,
     this.subtitleColor,
+    this.tileColor,
   });
 
   final String title;
@@ -56,12 +57,14 @@ class InsetTile extends StatelessWidget {
   final VoidCallback? onTap;
   final Color? titleColor;
   final Color? subtitleColor;
+  final Color? tileColor;
 
   @override
   Widget build(BuildContext context) {
     return ListTile(
       onTap: onTap,
       leading: leading,
+      tileColor: tileColor,
       title: Text(
         title,
         style: titleColor == null ? null : TextStyle(color: titleColor),

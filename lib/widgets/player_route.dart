@@ -5,7 +5,8 @@ import '../screens/now_playing_screen.dart';
 Future<T?> openNowPlaying<T>(BuildContext context) {
   return Navigator.of(context).push<T>(
     PageRouteBuilder<T>(
-      opaque: false,
+      // Opaque so the folder list never bleeds through during the open animation.
+      opaque: true,
       barrierDismissible: true,
       transitionDuration: const Duration(milliseconds: 420),
       reverseTransitionDuration: const Duration(milliseconds: 320),

@@ -42,16 +42,20 @@ class CoverArtView extends StatelessWidget {
     final badge = _normalizeBadge(formatBadge);
     final showBlur = previous != null && current == null;
     final noteSize = (size * 0.28).clamp(18.0, 96.0);
+    final pad = (size * 0.06).clamp(6.0, 16.0);
 
-    return ClipRRect(
+    // Material + hard clip avoids Hero yellow overflow stripes around the pill.
+    return Material(
+      type: MaterialType.transparency,
+      clipBehavior: Clip.antiAlias,
       borderRadius: BorderRadius.circular(borderRadius),
       child: SizedBox(
         width: size,
         height: size,
         child: Stack(
           fit: StackFit.expand,
+          clipBehavior: Clip.hardEdge,
           children: [
-            // Always paint a full 1:1 base (never shrink to the note icon).
             const ColoredBox(color: AppTheme.missingCover),
             if (fallbackColor != AppTheme.missingCover)
               ColoredBox(color: fallbackColor),
@@ -74,6 +78,7 @@ class CoverArtView extends StatelessWidget {
                 fit: BoxFit.cover,
                 width: size,
                 height: size,
+                gaplessPlayback: true,
               )
             else if (!showBlur)
               Center(
@@ -85,8 +90,8 @@ class CoverArtView extends StatelessWidget {
               ),
             if (showBadge && badge.isNotEmpty)
               Positioned(
-                right: (size * 0.06).clamp(6.0, 16.0),
-                bottom: (size * 0.06).clamp(6.0, 16.0),
+                right: pad,
+                bottom: pad,
                 child: _FormatPill(label: badge, compact: size < 72),
               ),
           ],
@@ -130,6 +135,9 @@ class _FormatPill extends StatelessWidget {
       ),
       child: Text(
         label,
+        maxLines: 1,
+        softWrap: false,
+        overflow: TextOverflow.clip,
         style: TextStyle(
           color: AppTheme.playerPrimarySoft,
           fontSize: compact ? 10 : 12,
