@@ -23,6 +23,7 @@ class OscilloscopeView extends StatefulWidget {
     this.channelCount = 2,
     this.moduleMode = false,
     this.moduleScopes,
+    this.latestScopes,
     this.mutedChannels,
     this.onToggleMute,
   });
@@ -33,6 +34,7 @@ class OscilloscopeView extends StatefulWidget {
   final int channelCount;
   final bool moduleMode;
   final Stream<ModuleChannelScopes>? moduleScopes;
+  final ModuleChannelScopes? latestScopes;
   final List<bool>? mutedChannels;
   final ValueChanged<int>? onToggleMute;
 
@@ -73,12 +75,27 @@ class _OscilloscopeViewState extends State<OscilloscopeView> {
       _pcmSub?.cancel();
       _scopeSub?.cancel();
       _listen();
+    } else if (widget.latestScopes != null &&
+        widget.latestScopes != oldWidget.latestScopes &&
+        _waves.isEmpty) {
+      _waves = widget.latestScopes!.waves;
+      _muted = widget.latestScopes!.muted;
+      _schedulePaint();
     }
   }
 
   void _listen() {
     if (widget.moduleMode && widget.moduleScopes != null) {
+      final seed = widget.latestScopes;
+      if (seed != null) {
+        _waves = seed.waves;
+        _muted = seed.muted;
+        _schedulePaint();
+      } else if (_waves.isEmpty) {
+        _waves = List.generate(_laneCount, (_) => Float32List(128));
+      }
       _scopeSub = widget.moduleScopes!.listen((snap) {
+        if (!mounted) return;
         _waves = snap.waves;
         _muted = snap.muted;
         _schedulePaint();
@@ -86,21 +103,23 @@ class _OscilloscopeViewState extends State<OscilloscopeView> {
       return;
     }
 
-    _pcmSub = widget.pcm.listen((frame) {
-      final ch = math.max(1, frame.channels);
-      final per = frame.samplesPerChannel;
-      if (per <= 0) return;
-      final step = math.max(1, per ~/ 160);
-      final left = <double>[];
-      final right = <double>[];
-      for (var i = 0; i < per; i += step) {
-        left.add(frame.samples[i * ch]);
-        right.add(ch > 1 ? frame.samples[i * ch + 1] : frame.samples[i * ch]);
-      }
-      _left = left;
-      _right = right;
-      _schedulePaint();
-    });
+    _pcmSub = widget.pcm.listen(_ingestStereo);
+  }
+
+  void _ingestStereo(PcmFrame frame) {
+    final ch = math.max(1, frame.channels);
+    final per = frame.samplesPerChannel;
+    if (per <= 0) return;
+    final step = math.max(1, per ~/ 160);
+    final left = <double>[];
+    final right = <double>[];
+    for (var i = 0; i < per; i += step) {
+      left.add(frame.samples[i * ch]);
+      right.add(ch > 1 ? frame.samples[i * ch + 1] : frame.samples[i * ch]);
+    }
+    _left = left;
+    _right = right;
+    _schedulePaint();
   }
 
   void _schedulePaint() {

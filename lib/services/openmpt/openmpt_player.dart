@@ -34,9 +34,12 @@ class OpenmptEngine {
   Duration get duration => _s.duration;
   Duration get seekOffset => _s.seekOffset;
   set seekOffset(Duration v) => _s.seekOffset = v;
+  /// Live OpenMPT playhead (respects module restart position on loop).
+  Duration get position => _s.position;
   bool get songLoop => _s.songLoop;
   set songLoop(bool v) => _s.setSongLoop(v);
   Stream<ModuleChannelScopes> get channelScopes => _s.channelScopes;
+  ModuleChannelScopes? get latestScopes => _s.latestScopes;
   List<bool> get mutedChannels => _s.mutedChannels;
   bool get supportsMute => _s.supportsMute;
 
@@ -104,6 +107,9 @@ class _Session {
   final List<bool> _muted;
 
   bool _stopped = false;
+  Duration _position = Duration.zero;
+  Duration get position => _position;
+  ModuleChannelScopes? latestScopes;
   final _scopeCtrl = StreamController<ModuleChannelScopes>.broadcast();
 
   Stream<ModuleChannelScopes> get channelScopes => _scopeCtrl.stream;
@@ -245,6 +251,8 @@ class _Session {
       modExt: modExt,
       interactive: interactive,
     );
+    session._position =
+        startAt < Duration.zero ? Duration.zero : startAt;
     unawaited(session._pump());
     return session;
   }
@@ -253,6 +261,8 @@ class _Session {
     _songLoop = value;
     if (_stopped) return;
     try {
+      // Apply immediately so mid-track loop toggles take effect without
+      // restarting the module (OpenMPT restart-position when -1).
       _b.setRepeatCount?.call(_mod, value ? -1 : 0);
     } catch (_) {}
   }
@@ -287,9 +297,9 @@ class _Session {
   Future<void> _pump() async {
     const frames = 1024;
     final buf = malloc<Float>(frames * 2);
-    final waves = List.generate(channelCount, (_) => Float32List(96));
+    final waves = List.generate(channelCount, (_) => Float32List(128));
     final vu = List<double>.filled(channelCount, 0);
-    final phase = List<double>.filled(channelCount, 0);
+    final smoothVu = List<double>.filled(channelCount, 0);
     var scopeTick = 0;
 
     try {
@@ -304,10 +314,9 @@ class _Session {
         if (n <= 0) {
           if (_songLoop) {
             try {
-              // Restart-position loop: OpenMPT honors set_repeat_count(-1).
-              // If the symbol was GC'd from FFmpegKit, fall back to seek(0).
+              // Never seek(0): that ignores each module's restart order.
+              // Re-assert infinite repeat so OpenMPT jumps to restart pos.
               _b.setRepeatCount?.call(_mod, -1);
-              _b.setPositionSeconds(_mod, 0);
               continue;
             } catch (_) {}
           }
@@ -317,71 +326,95 @@ class _Session {
           return;
         }
 
+        try {
+          final secs = _b.getPositionSeconds(_mod);
+          if (secs.isFinite && secs >= 0) {
+            _position = Duration(milliseconds: (secs * 1000).round());
+          }
+        } catch (_) {}
+
         final outBytes = ByteData(n * 2 * 4);
         for (var i = 0; i < n * 2; i++) {
           outBytes.setFloat32(i * 4, buf[i], Endian.little);
         }
         source.add(outBytes.buffer.asUint8List());
-        await source.ready;
+        // Don't let backpressure starve the scope UI for long stretches.
+        await source.ready.timeout(
+          const Duration(milliseconds: 80),
+          onTimeout: () {},
+        );
 
         scopeTick++;
-        if (scopeTick % 2 != 0 || _scopeCtrl.isClosed) continue;
+        if (_scopeCtrl.isClosed) continue;
+        // ~30–40 Hz UI refresh.
+        if (scopeTick % 2 != 0) continue;
 
-        var sumVu = 0.0;
         for (var c = 0; c < channelCount; c++) {
           if (_muted[c]) {
             vu[c] = 0;
+            smoothVu[c] *= 0.7;
             continue;
           }
           final leftFn = _b.getChannelVuLeft;
           final rightFn = _b.getChannelVuRight;
           final monoFn = _b.getChannelVuMono;
+          double raw;
           if (leftFn != null && rightFn != null) {
-            vu[c] = math.max(leftFn(_mod, c).abs(), rightFn(_mod, c).abs())
-                .clamp(0.0, 1.0);
+            raw = math.max(leftFn(_mod, c).abs(), rightFn(_mod, c).abs());
           } else if (monoFn != null) {
-            vu[c] = monoFn(_mod, c).abs().clamp(0.0, 1.0);
+            raw = monoFn(_mod, c).abs();
           } else {
-            // No VU symbols — derive a crude per-channel envelope from mid.
             var peak = 0.0;
             for (var i = 0; i < n; i += 8) {
               final m = (buf[i * 2] + buf[i * 2 + 1]).abs() * 0.5;
               if (m > peak) peak = m;
             }
-            final phaseBias = ((c + 1) / (channelCount + 1));
-            vu[c] = (peak * (0.35 + 0.65 * phaseBias)).clamp(0.0, 1.0);
+            raw = peak;
           }
-          sumVu += vu[c];
+          vu[c] = raw.clamp(0.0, 1.0);
+          smoothVu[c] = smoothVu[c] * 0.55 + vu[c] * 0.45;
         }
-        final inv = sumVu > 1e-6 ? 1.0 / sumVu : 0.0;
-        final step = math.max(1, n ~/ 96);
+
+        final step = math.max(1, n ~/ waves[0].length);
         for (var c = 0; c < channelCount; c++) {
           final wave = waves[c];
-          if (_muted[c] || vu[c] < 0.001) {
-            wave.fillRange(0, wave.length, 0);
+          final level = smoothVu[c];
+          if (_muted[c] || level < 0.0008) {
+            for (var i = 0; i < wave.length; i++) {
+              wave[i] *= 0.55;
+            }
             continue;
           }
-          // Cap amplitude so tracker volume 64 stays inside the square.
-          final amp = (vu[c] * (0.5 + 0.5 * vu[c] * inv)).clamp(0.0, 0.38);
+          // Per-channel pad: master PCM shaped by that channel's VU so the
+          // grid moves from the first buffer (not only after a loop).
+          final amp = (0.12 + level * 0.55).clamp(0.0, 0.72);
+          final pan = channelCount <= 1
+              ? 0.5
+              : c / (channelCount - 1);
           var wi = 0;
           for (var i = 0; i < n && wi < wave.length; i += step) {
-            final mid = (buf[i * 2] + buf[i * 2 + 1]) * 0.5;
-            phase[c] += 0.28 + vu[c] * 0.85;
-            final shaped =
-                mid * amp * (0.55 + 0.45 * (c + 1) / (channelCount + 1)) +
-                    math.sin(phase[c] + c) * amp * 0.25;
-            wave[wi++] = shaped.clamp(-0.42, 0.42);
+            final l = buf[i * 2];
+            final r = buf[i * 2 + 1];
+            final mid = l * (1.0 - pan) + r * pan;
+            wave[wi++] = (mid * amp).clamp(-0.85, 0.85);
+          }
+          while (wi < wave.length) {
+            wave[wi] = wave[wi - 1] * 0.85;
+            wi++;
           }
         }
-        _scopeCtrl.add(
-          ModuleChannelScopes(
-            waves: [
-              for (final w in waves) Float32List.fromList(w),
-            ],
-            muted: List<bool>.from(_muted),
-            vu: List<double>.from(vu),
-          ),
+
+        final snap = ModuleChannelScopes(
+          waves: [
+            for (final w in waves) Float32List.fromList(w),
+          ],
+          muted: List<bool>.from(_muted),
+          vu: List<double>.from(smoothVu),
         );
+        latestScopes = snap;
+        if (!_scopeCtrl.isClosed) {
+          _scopeCtrl.add(snap);
+        }
       }
     } catch (_) {
       if (!_stopped) {

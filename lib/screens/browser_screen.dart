@@ -14,6 +14,7 @@ import '../services/cover_art_service.dart';
 import '../services/player_controller.dart';
 import '../state/app_state.dart';
 import '../theme/app_theme.dart';
+import '../widgets/alphabet_index_bar.dart';
 import '../widgets/app_page_route.dart';
 import '../widgets/cover_placeholder.dart';
 import '../widgets/inset_group.dart';
@@ -274,71 +275,126 @@ class _BrowserScreenState extends State<BrowserScreen> {
                   ),
                 )
               : widget.server.isSmb && (_share == null || _share!.isEmpty)
-                  ? ListView(
-                      children: [
-                        InsetGroup(
-                          children: [
-                            for (final share in _shares)
-                              InsetTile(
-                                title: share,
-                                leading: const Icon(Icons.folder_rounded),
-                                onTap: () => _openShare(share),
-                              ),
-                          ],
-                        ),
-                      ],
-                    )
-                  : ListView(
+                  ? Scrollbar(
                       controller: _scroll,
-                      children: [
-                        InsetGroup(
-                          children: [
-                            for (final entry in _entries)
-                              InsetTile(
-                                title: entry.isDirectory
-                                    ? entry.name
-                                    : parseTrackName(entry.name).title,
-                                subtitle: entry.isDirectory
-                                    ? s.folder
-                                    : _subtitleFor(entry, s),
-                                tileColor: !entry.isDirectory &&
-                                        entry.path == highlightPath
-                                    ? AppTheme.playerPrimary
-                                        .withValues(alpha: 0.16)
+                      thumbVisibility: true,
+                      child: ListView(
+                        controller: _scroll,
+                        children: [
+                          InsetGroup(
+                            children: [
+                              for (final share in _shares)
+                                InsetTile(
+                                  title: share,
+                                  leading: const Icon(Icons.folder_rounded),
+                                  onTap: () => _openShare(share),
+                                ),
+                            ],
+                          ),
+                          const SizedBox(height: 100),
+                        ],
+                      ),
+                    )
+                  : _buildEntriesBody(s, highlightPath),
+    );
+  }
+
+  Widget _buildEntriesBody(AppStrings s, String? highlightPath) {
+    // A–Z rail for folder-heavy or long directory listings.
+    final dirCount = _entries.where((e) => e.isDirectory).length;
+    final showAlpha = dirCount >= 6 || _entries.length >= 12;
+    final letterIndex = <String, int>{};
+    if (showAlpha) {
+      for (var i = 0; i < _entries.length; i++) {
+        final e = _entries[i];
+        final label = e.isDirectory ? e.name : parseTrackName(e.name).title;
+        final letter = AlphabetIndexBar.letterFor(label);
+        letterIndex.putIfAbsent(letter, () => i);
+      }
+    }
+    final activeLetters = [
+      for (final L in AlphabetIndexBar.defaults)
+        if (letterIndex.containsKey(L)) L,
+    ];
+
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Expanded(
+          child: Scrollbar(
+            controller: _scroll,
+            thumbVisibility: true,
+            child: ListView.builder(
+              controller: _scroll,
+              padding: const EdgeInsets.only(bottom: 100),
+              itemCount: _entries.isEmpty ? 0 : 1,
+              itemBuilder: (context, _) {
+                return InsetGroup(
+                  children: [
+                    for (final entry in _entries)
+                      InsetTile(
+                        title: entry.isDirectory
+                            ? entry.name
+                            : parseTrackName(entry.name).title,
+                        subtitle: entry.isDirectory
+                            ? s.folder
+                            : _subtitleFor(entry, s),
+                        tileColor: !entry.isDirectory &&
+                                entry.path == highlightPath
+                            ? AppTheme.playerPrimary.withValues(alpha: 0.16)
+                            : null,
+                        titleColor: !entry.isDirectory &&
+                                entry.path == highlightPath
+                            ? AppTheme.playerPrimarySoft
+                            : null,
+                        subtitleColor: !entry.isDirectory &&
+                                entry.path == highlightPath
+                            ? AppTheme.playerPrimarySoft
+                                .withValues(alpha: 0.85)
+                            : null,
+                        leading: entry.isDirectory
+                            ? const Icon(Icons.folder_rounded)
+                            : CoverArtView(
+                                bytes: _folderCover,
+                                size: 44,
+                                borderRadius: 10,
+                                fallbackColor: AppTheme.missingCover,
+                                formatBadge: _folderCover == null
+                                    ? '.${extensionOf(entry.name)}'
                                     : null,
-                                titleColor: !entry.isDirectory &&
-                                        entry.path == highlightPath
-                                    ? AppTheme.playerPrimarySoft
-                                    : null,
-                                subtitleColor: !entry.isDirectory &&
-                                        entry.path == highlightPath
-                                    ? AppTheme.playerPrimarySoft
-                                        .withValues(alpha: 0.85)
-                                    : null,
-                                leading: entry.isDirectory
-                                    ? const Icon(Icons.folder_rounded)
-                                    : CoverArtView(
-                                        bytes: _folderCover,
-                                        size: 44,
-                                        borderRadius: 10,
-                                        fallbackColor: AppTheme.missingCover,
-                                        formatBadge: _folderCover == null
-                                            ? '.${extensionOf(entry.name)}'
-                                            : null,
-                                      ),
-                                onTap: () {
-                                  if (entry.isDirectory) {
-                                    _openDirectory(entry);
-                                  } else if (entry.isAudio) {
-                                    _playFrom(entry);
-                                  }
-                                },
                               ),
-                          ],
-                        ),
-                        const SizedBox(height: 100),
-                      ],
-                    ),
+                        onTap: () {
+                          if (entry.isDirectory) {
+                            _openDirectory(entry);
+                          } else if (entry.isAudio) {
+                            _playFrom(entry);
+                          }
+                        },
+                      ),
+                  ],
+                );
+              },
+            ),
+          ),
+        ),
+        if (showAlpha && activeLetters.isNotEmpty)
+          SizedBox(
+            width: 22,
+            child: AlphabetIndexBar(
+              letters: activeLetters,
+              onSelect: (letter) {
+                final idx = letterIndex[letter];
+                if (idx == null || !_scroll.hasClients) return;
+                const approxTile = 72.0;
+                final target = (idx * approxTile).clamp(
+                  0.0,
+                  _scroll.position.maxScrollExtent,
+                );
+                _scroll.jumpTo(target);
+              },
+            ),
+          ),
+      ],
     );
   }
 

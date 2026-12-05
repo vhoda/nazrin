@@ -52,6 +52,7 @@ class PlayerController extends ChangeNotifier {
   final PlaybackSessionStore _sessions;
   late final MediaUriBuilder _uriBuilder;
   Timer? _sessionPersist;
+  Timer? _openmptUiTick;
 
   Player? _player;
   final List<StreamSubscription<dynamic>> _subs = [];
@@ -97,6 +98,8 @@ class PlayerController extends ChangeNotifier {
 
   Stream<ModuleChannelScopes>? get moduleChannelScopes =>
       _openmpt?.channelScopes;
+
+  ModuleChannelScopes? get latestModuleScopes => _openmpt?.latestScopes;
 
   List<bool> get moduleMutedChannels =>
       _openmpt?.mutedChannels ?? const <bool>[];
@@ -152,6 +155,7 @@ class PlayerController extends ChangeNotifier {
   }
 
   Future<void> _stopLiveModule({bool abort = true}) async {
+    _stopOpenmptUiTick();
     final live = _liveModule;
     final openmpt = _openmpt;
     _liveModule = null;
@@ -166,6 +170,25 @@ class PlayerController extends ChangeNotifier {
         await openmpt.stop(abortPlayback: abort);
       } catch (_) {}
     }
+  }
+
+  void _startOpenmptUiTick() {
+    _openmptUiTick?.cancel();
+    _openmptUiTick = Timer.periodic(const Duration(milliseconds: 200), (_) {
+      final eng = _openmpt;
+      if (eng == null || _liveSeeking) return;
+      final next = eng.position;
+      if (next != position) {
+        position = next;
+        _scheduleSessionPersist();
+        notifyListeners();
+      }
+    });
+  }
+
+  void _stopOpenmptUiTick() {
+    _openmptUiTick?.cancel();
+    _openmptUiTick = null;
   }
 
   TrackItem? get footerTrack => current ?? lastPlayed;
@@ -185,7 +208,11 @@ class PlayerController extends ChangeNotifier {
     ModuleSettings.instance.addListener(_moduleSettingsListener!);
     _player = Player();
     _player!.setLogLevel(LogLevel.warn);
-    await _player!.setMediaSession(const MediaSession());
+    // App-owned queue: next/prev from lock screen / Control Center must
+    // hit our handlers (PCM modules are a single mpv playlist entry).
+    await _player!.setMediaSession(
+      const MediaSession(autoApplyPlaylistNavigation: false),
+    );
     await _player!.setPrefetchPlaylist(true);
     await _player!.setCache(
       const CacheSettings(
@@ -221,22 +248,17 @@ class PlayerController extends ChangeNotifier {
         if (_liveSeeking) return;
         final live = _liveModule;
         final openmpt = _openmpt;
-        if (live == null && openmpt == null) {
-          position = value;
-        } else {
-          final offset = openmpt?.seekOffset ?? live!.seekOffset;
+        if (openmpt != null) {
+          // Prefer libopenmpt playhead so Loop.file + restart-position
+          // wrap the scrubber correctly (mpv PCM time only grows).
+          position = openmpt.position;
+        } else if (live != null) {
+          final offset = live.seekOffset;
           final raw = offset + value;
           final cap = _moduleDuration;
           if (cap != null &&
               cap > Duration.zero &&
-              openmpt?.songLoop == true &&
-              raw > cap) {
-            position = Duration(
-              milliseconds: raw.inMilliseconds % cap.inMilliseconds,
-            );
-          } else if (cap != null &&
-              cap > Duration.zero &&
-              live?.songLoop == true &&
+              live.songLoop &&
               raw > cap) {
             position = Duration(
               milliseconds: raw.inMilliseconds % cap.inMilliseconds,
@@ -244,9 +266,21 @@ class PlayerController extends ChangeNotifier {
           } else {
             position = raw;
           }
+        } else {
+          position = value;
         }
         _scheduleSessionPersist();
         notifyListeners();
+      }),
+      _player!.stream.mediaSessionCommands.listen((cmd) {
+        switch (cmd) {
+          case MediaSessionCommandNext():
+            unawaited(next());
+          case MediaSessionCommandPrevious():
+            unawaited(previous());
+          default:
+            break;
+        }
       }),
       _player!.stream.duration.listen((value) {
         if (_liveModule != null || _openmpt != null) {
@@ -278,16 +312,18 @@ class PlayerController extends ChangeNotifier {
         unawaited(_onLiveModuleCompleted());
       }),
       _player!.stream.loop.listen((value) {
-        loop = value;
-        final live = _liveModule;
-        if (live != null) {
-          live.songLoop = value == Loop.file;
+        if (loop != value) {
+          loop = value;
+          final live = _liveModule;
+          if (live != null) {
+            live.songLoop = value == Loop.file;
+          }
+          final openmpt = _openmpt;
+          if (openmpt != null) {
+            openmpt.songLoop = value == Loop.file;
+          }
+          notifyListeners();
         }
-        final openmpt = _openmpt;
-        if (openmpt != null) {
-          openmpt.songLoop = value == Loop.file;
-        }
-        notifyListeners();
       }),
       _player!.stream.shuffle.listen((value) {
         shuffle = value;
@@ -384,6 +420,7 @@ class PlayerController extends ChangeNotifier {
     coverBytes = bytes;
     previousCoverBytes = null;
     notifyListeners();
+    unawaited(_pushMediaSession());
   }
 
   Future<void> _loadFolderCover(TrackItem track, {bool force = false}) async {
@@ -494,6 +531,7 @@ class PlayerController extends ChangeNotifier {
       switchingTrack = false;
       buffering = false;
       notifyListeners();
+      unawaited(_pushMediaSession());
       unawaited(persistSession());
       unawaited(_prefetchAround());
     } catch (error) {
@@ -506,6 +544,42 @@ class PlayerController extends ChangeNotifier {
       notifyListeners();
       rethrow;
     }
+  }
+
+  /// Lock screen / Control Center: title + artist/filename + duration + skips.
+  Future<void> _pushMediaSession() async {
+    final p = _player;
+    if (p == null) return;
+    final title = displayTitle;
+    if (title.isEmpty) return;
+    final artist = displayArtist.trim().isNotEmpty
+        ? displayArtist.trim()
+        : displayFileName;
+    final album = displayAlbum.trim().isNotEmpty
+        ? displayAlbum.trim()
+        : (isCurrentModule ? displayFileName : null);
+    final dur = duration > Duration.zero
+        ? duration
+        : (_moduleDuration != null && _moduleDuration! > Duration.zero
+            ? _moduleDuration
+            : null);
+    final art = coverBytes;
+    try {
+      await p.setMediaSession(
+        MediaSession(
+          title: title,
+          artist: artist.isEmpty ? null : artist,
+          album: album,
+          duration: dur,
+          artwork: (art != null && art.isNotEmpty && !isCurrentModule)
+              ? MediaSessionArtwork.custom(
+                  CoverArt(bytes: art, mimeType: 'image/jpeg'),
+                )
+              : MediaSessionArtwork.embedded,
+          autoApplyPlaylistNavigation: false,
+        ),
+      );
+    } catch (_) {}
   }
 
   Future<void> _playLiveModule(
@@ -589,7 +663,10 @@ class PlayerController extends ChangeNotifier {
         }
         if (gen != _playGeneration) {
           await _stopLiveModule();
+          return;
         }
+        _startOpenmptUiTick();
+        unawaited(_pushMediaSession());
         return;
       }
 
@@ -749,6 +826,7 @@ class PlayerController extends ChangeNotifier {
     queue[qi] = updated;
     if (index == qi) lastPlayed = updated;
     notifyListeners();
+    unawaited(_pushMediaSession());
   }
 
   Future<Media> _mediaFor(TrackItem track) async {
@@ -957,7 +1035,20 @@ class PlayerController extends ChangeNotifier {
       Loop.playlist => Loop.file,
       Loop.file => Loop.off,
     };
+    // Apply to tracker engines immediately — mpv's loop stream can lag
+    // (or not fire) while a PCM source is open.
+    loop = nextLoop;
+    final openmpt = _openmpt;
+    if (openmpt != null) {
+      openmpt.songLoop = nextLoop == Loop.file;
+    }
+    final live = _liveModule;
+    if (live != null) {
+      live.songLoop = nextLoop == Loop.file;
+    }
+    notifyListeners();
     await _player?.setLoop(nextLoop);
+    unawaited(_pushMediaSession());
   }
 
   Future<void> jumpTo(int newIndex) async {
@@ -1205,6 +1296,7 @@ class PlayerController extends ChangeNotifier {
   void dispose() {
     _bitrateSettle?.cancel();
     _sessionPersist?.cancel();
+    _stopOpenmptUiTick();
     unawaited(persistSession());
     unawaited(_stopLiveModule());
     unawaited(ModuleTranscoder.clearAll());

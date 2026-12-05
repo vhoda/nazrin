@@ -166,6 +166,7 @@ class NowPlayingScreen extends StatelessWidget {
                               moduleMode: player.isCurrentModule,
                               channelCount: player.moduleChannelCount,
                               moduleScopes: player.moduleChannelScopes,
+                              latestScopes: player.latestModuleScopes,
                               mutedChannels: player.moduleMutedChannels,
                               onToggleMute: player.isCurrentModule
                                   ? player.toggleModuleChannelMute
