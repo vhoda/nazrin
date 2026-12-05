@@ -30,6 +30,7 @@ Runner/GeneratedPluginRegistrant.*
 # Built by OpenMPT/build_libopenmpt.sh (CI) — do not commit binaries.
 OpenMPT/src/
 OpenMPT/lib/
+OpenMPT/pkgconfig/
 
 # Exceptions to above rules.
 !default.mode1v3

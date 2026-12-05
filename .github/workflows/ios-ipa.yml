@@ -24,9 +24,9 @@ jobs:
           path: |
             ios/OpenMPT/lib
             ios/OpenMPT/src
-          key: openmpt-0.8.10-iphoneos-arm64-v1
+          key: openmpt-0.8.10-iphoneos-arm64-v2-zlibsdk
           restore-keys: |
-            openmpt-0.8.10-iphoneos-arm64-
+            openmpt-0.8.10-iphoneos-arm64-v2-
 
       - name: Build libopenmpt (iOS arm64)
         run: |

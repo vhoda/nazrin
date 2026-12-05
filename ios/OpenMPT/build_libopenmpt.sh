@@ -8,11 +8,12 @@ VERSION="${OPENMPT_VERSION:-0.8.10}"
 SRC_ROOT="$ROOT/src"
 OUT_DIR="$ROOT/lib"
 PREFIX="$OUT_DIR/prefix"
+PC_DIR="$ROOT/pkgconfig"
 SDK="$(xcrun --sdk iphoneos --show-sdk-path)"
 MIN_IOS="${IPHONEOS_DEPLOYMENT_TARGET:-13.0}"
 NCPU="$(sysctl -n hw.ncpu 2>/dev/null || echo 4)"
 
-mkdir -p "$SRC_ROOT" "$OUT_DIR"
+mkdir -p "$SRC_ROOT" "$OUT_DIR" "$PC_DIR"
 TARBALL="libopenmpt-${VERSION}+release.autotools.tar.gz"
 SRC_DIR="$SRC_ROOT/libopenmpt-${VERSION}+release.autotools"
 
@@ -21,6 +22,20 @@ if [[ ! -f "$SRC_DIR/configure" ]]; then
   curl -fsSL "https://lib.openmpt.org/files/libopenmpt/src/${TARBALL}" \
     | tar -xz -C "$SRC_ROOT"
 fi
+
+# Point pkg-config at the iOS SDK zlib (not Homebrew host zlib).
+cat > "${PC_DIR}/zlib.pc" <<EOF
+prefix=${SDK}/usr
+exec_prefix=\${prefix}
+libdir=\${exec_prefix}/lib
+includedir=\${prefix}/include
+
+Name: zlib
+Description: iOS SDK zlib
+Version: 1.2.12
+Libs: -isysroot ${SDK} -L\${libdir} -lz
+Cflags: -isysroot ${SDK} -I\${includedir}
+EOF
 
 cd "$SRC_DIR"
 echo "==> Configuring for iphoneos arm64 (SDK=$(basename "$SDK"))…"
@@ -33,10 +48,13 @@ CXX="$(xcrun -f clang++)"
 export CFLAGS="-isysroot ${SDK} -arch arm64 -miphoneos-version-min=${MIN_IOS} -O2 -fPIC"
 # libopenmpt requires C++ exceptions/RTTI.
 export CXXFLAGS="-isysroot ${SDK} -arch arm64 -miphoneos-version-min=${MIN_IOS} -O2 -fPIC -std=c++17"
+export CPPFLAGS="-isysroot ${SDK} -arch arm64 -miphoneos-version-min=${MIN_IOS}"
 export LDFLAGS="-isysroot ${SDK} -arch arm64 -miphoneos-version-min=${MIN_IOS} -lz"
-# Avoid picking up Homebrew host libs.
-export PKG_CONFIG_PATH=""
-export PKG_CONFIG_LIBDIR=""
+export ZLIB_CFLAGS="-isysroot ${SDK}"
+export ZLIB_LIBS="-isysroot ${SDK} -lz"
+# Only our SDK zlib.pc — block Homebrew.
+export PKG_CONFIG_PATH="${PC_DIR}"
+export PKG_CONFIG_LIBDIR="${PC_DIR}"
 
 ./configure \
   --host=aarch64-apple-darwin \
