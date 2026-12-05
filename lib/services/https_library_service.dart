@@ -6,6 +6,7 @@ import '../models/remote_entry.dart';
 import '../models/server_config.dart';
 
 /// Client for Nazrin HTTPS cloud libraries (fuckspotify / backoffice).
+/// Auth: username + password (HTTP Basic). No API keys.
 class HttpsLibraryService {
   HttpsLibraryService({http.Client? client}) : _client = client ?? http.Client();
 
@@ -17,23 +18,55 @@ class HttpsLibraryService {
     return Uri.parse('$base$normalized').replace(queryParameters: query);
   }
 
-  Map<String, String> _headers(String? apiKey) {
+  /// Stream/cover URLs for mpv — Basic auth in the URL (mpv has no custom headers).
+  Uri _mediaUri(
+    ServerConfig server,
+    String path, {
+    required String password,
+  }) {
+    final host = server.httpsBaseUrl.replaceFirst(RegExp(r'^https://'), '');
+    final user = Uri.encodeComponent(server.username.trim());
+    final pass = Uri.encodeComponent(password);
+    final normalized = path.startsWith('/') ? path : '/$path';
+    final auth = (user.isEmpty && pass.isEmpty) ? '' : '$user:$pass@';
+    return Uri.parse('https://$auth$host$normalized');
+  }
+
+  Map<String, String> _headers(ServerConfig server, String password) {
     final h = <String, String>{'Accept': 'application/json'};
-    final key = apiKey?.trim() ?? '';
-    if (key.isNotEmpty) {
-      h['Authorization'] = 'Bearer $key';
-      h['X-Nazrin-Key'] = key;
-    }
+    final user = server.username.trim();
+    final pass = password;
+    if (user.isEmpty && pass.isEmpty) return h;
+    final token = base64Encode(utf8.encode('$user:$pass'));
+    h['Authorization'] = 'Basic $token';
     return h;
+  }
+
+  String _trackId(String trackPathOrId) {
+    return trackPathOrId.startsWith('/')
+        ? trackPathOrId.substring(1)
+        : trackPathOrId;
   }
 
   Future<void> testConnection({
     required ServerConfig server,
     required String password,
   }) async {
+    if (server.username.trim().isEmpty) {
+      throw StateError('Usuario requerido');
+    }
+    if (password.isEmpty) {
+      throw StateError('Contraseña requerida');
+    }
     final res = await _client
-        .get(_uri(server, '/v1/health'), headers: _headers(password))
+        .get(
+          _uri(server, '/v1/health'),
+          headers: _headers(server, password),
+        )
         .timeout(const Duration(seconds: 12));
+    if (res.statusCode == 401 || res.statusCode == 403) {
+      throw StateError('Usuario o contraseña incorrectos');
+    }
     if (res.statusCode < 200 || res.statusCode >= 300) {
       throw StateError('HTTPS ${res.statusCode}: ${res.body}');
     }
@@ -47,9 +80,12 @@ class HttpsLibraryService {
     final res = await _client
         .get(
           _uri(server, '/v1/library/browse', {'path': path}),
-          headers: _headers(password),
+          headers: _headers(server, password),
         )
         .timeout(const Duration(seconds: 20));
+    if (res.statusCode == 401 || res.statusCode == 403) {
+      throw StateError('Usuario o contraseña incorrectos');
+    }
     if (res.statusCode < 200 || res.statusCode >= 300) {
       throw StateError('Browse failed (${res.statusCode})');
     }
@@ -80,10 +116,13 @@ class HttpsLibraryService {
               ? RemoteEntryKind.directory
               : (isAudio ? RemoteEntryKind.audio : RemoteEntryKind.other),
           size: (item['size'] as num?)?.toInt() ?? 0,
-          title: (title != null && title.trim().isNotEmpty) ? title.trim() : null,
-          artist:
-              (artist != null && artist.trim().isNotEmpty) ? artist.trim() : null,
-          album: (album != null && album.trim().isNotEmpty) ? album.trim() : null,
+          title:
+              (title != null && title.trim().isNotEmpty) ? title.trim() : null,
+          artist: (artist != null && artist.trim().isNotEmpty)
+              ? artist.trim()
+              : null,
+          album:
+              (album != null && album.trim().isNotEmpty) ? album.trim() : null,
         ),
       );
     }
@@ -94,44 +133,39 @@ class HttpsLibraryService {
   Uri streamUri({
     required ServerConfig server,
     required String trackPathOrId,
-    String? password,
+    required String password,
   }) {
-    final id = trackPathOrId.startsWith('/')
-        ? trackPathOrId.substring(1)
-        : trackPathOrId;
-    final q = <String, String>{};
-    final key = password?.trim() ?? '';
-    if (key.isNotEmpty) q['key'] = key;
-    return _uri(server, '/v1/library/tracks/$id/stream', q.isEmpty ? null : q);
+    final id = _trackId(trackPathOrId);
+    return _mediaUri(
+      server,
+      '/v1/library/tracks/$id/stream',
+      password: password,
+    );
   }
 
   Uri coverUri({
     required ServerConfig server,
     required String trackPathOrId,
-    String? password,
+    required String password,
   }) {
-    final id = trackPathOrId.startsWith('/')
-        ? trackPathOrId.substring(1)
-        : trackPathOrId;
-    final q = <String, String>{};
-    final key = password?.trim() ?? '';
-    if (key.isNotEmpty) q['key'] = key;
-    return _uri(server, '/v1/library/tracks/$id/cover', q.isEmpty ? null : q);
+    final id = _trackId(trackPathOrId);
+    return _mediaUri(
+      server,
+      '/v1/library/tracks/$id/cover',
+      password: password,
+    );
   }
 
   Future<List<int>?> fetchCoverBytes({
     required ServerConfig server,
     required String trackPathOrId,
-    String? password,
+    required String password,
   }) async {
+    final id = _trackId(trackPathOrId);
     final res = await _client
         .get(
-          coverUri(
-            server: server,
-            trackPathOrId: trackPathOrId,
-            password: password,
-          ),
-          headers: _headers(password),
+          _uri(server, '/v1/library/tracks/$id/cover'),
+          headers: _headers(server, password),
         )
         .timeout(const Duration(seconds: 15));
     if (res.statusCode < 200 || res.statusCode >= 300) return null;

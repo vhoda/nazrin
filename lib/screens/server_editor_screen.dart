@@ -28,6 +28,8 @@ class _ServerEditorScreenState extends State<ServerEditorScreen> {
   bool _testing = false;
   bool _saving = false;
 
+  bool get _isHttps => _protocol == ServerProtocol.https;
+
   @override
   void initState() {
     super.initState();
@@ -69,13 +71,15 @@ class _ServerEditorScreenState extends State<ServerEditorScreen> {
       name: _name.text.trim().isEmpty ? host : _name.text.trim(),
       protocol: _protocol,
       host: host,
-      port: _protocol == ServerProtocol.https
+      port: _isHttps
           ? 443
           : (int.tryParse(_port.text.trim()) ?? _protocol.defaultPort),
-      username:
-          _protocol == ServerProtocol.https ? '' : _username.text.trim(),
-      share: _share.text.trim().isEmpty ? null : _share.text.trim(),
-      initialPath: _path.text.trim(),
+      username: _username.text.trim(),
+      share: _isHttps
+          ? null
+          : (_share.text.trim().isEmpty ? null : _share.text.trim()),
+      // HTTPS root is resolved by the API — no initial path.
+      initialPath: _isHttps ? '' : _path.text.trim(),
     );
   }
 
@@ -178,17 +182,13 @@ class _ServerEditorScreenState extends State<ServerEditorScreen> {
             TextFormField(
               controller: _host,
               decoration: InputDecoration(
-                labelText: _protocol == ServerProtocol.https
-                    ? 'Host (sin puerto)'
-                    : s.hostOrIp,
-                hintText: _protocol == ServerProtocol.https
-                    ? 'fuckspotify.vhoda.sh'
-                    : '192.168.1.10',
+                labelText: _isHttps ? 'Host' : s.hostOrIp,
+                hintText: _isHttps ? 'fuckspotify.vhoda.sh' : '192.168.1.10',
               ),
               validator: (value) =>
                   value == null || value.trim().isEmpty ? s.required : null,
             ),
-            if (_protocol != ServerProtocol.https) ...[
+            if (!_isHttps) ...[
               const SizedBox(height: 12),
               TextFormField(
                 controller: _port,
@@ -197,21 +197,27 @@ class _ServerEditorScreenState extends State<ServerEditorScreen> {
                 validator: (value) =>
                     int.tryParse(value ?? '') == null ? s.invalidPort : null,
               ),
-              const SizedBox(height: 12),
-              TextFormField(
-                controller: _username,
-                decoration: InputDecoration(labelText: s.username),
-              ),
             ],
+            const SizedBox(height: 12),
+            TextFormField(
+              controller: _username,
+              decoration: InputDecoration(labelText: s.username),
+              validator: _isHttps
+                  ? (value) =>
+                      value == null || value.trim().isEmpty ? s.required : null
+                  : null,
+              autofillHints: const [AutofillHints.username],
+            ),
             const SizedBox(height: 12),
             TextFormField(
               controller: _password,
               obscureText: true,
-              decoration: InputDecoration(
-                labelText: _protocol == ServerProtocol.https
-                    ? 'API key (opcional)'
-                    : s.password,
-              ),
+              decoration: InputDecoration(labelText: s.password),
+              validator: _isHttps
+                  ? (value) =>
+                      value == null || value.isEmpty ? s.required : null
+                  : null,
+              autofillHints: const [AutofillHints.password],
             ),
             if (_protocol == ServerProtocol.smb) ...[
               const SizedBox(height: 12),
@@ -223,11 +229,13 @@ class _ServerEditorScreenState extends State<ServerEditorScreen> {
                 ),
               ),
             ],
-            const SizedBox(height: 12),
-            TextFormField(
-              controller: _path,
-              decoration: InputDecoration(labelText: s.initialPathOptional),
-            ),
+            if (!_isHttps) ...[
+              const SizedBox(height: 12),
+              TextFormField(
+                controller: _path,
+                decoration: InputDecoration(labelText: s.initialPathOptional),
+              ),
+            ],
             const SizedBox(height: 20),
             FilledButton.tonalIcon(
               onPressed: _testing ? null : _test,

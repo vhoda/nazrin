@@ -207,13 +207,26 @@ Campos locales actuales en Nazrin útiles para mapear:
 
 ## Extensión — Biblioteca HTTPS (fuckspotify / cloud Opus)
 
-Además del scrobble, el mismo backend (BD compartida con **vhoda.cl/backoffice**) debe exponer una **biblioteca remota por HTTPS** que Nazrin usa como protocolo `https` (solo host, puerto 443 implícito — sin campo de puerto en la UI).
+Además del scrobble, el mismo backend (BD compartida con **vhoda.cl/backoffice**) debe exponer una **biblioteca remota por HTTPS** que Nazrin usa como protocolo `https`.
+
+### Login en Nazrin (simple — sin API keys)
+En la app el usuario solo ingresa:
+1. **Host** — hostname sin puerto (`fuckspotify.vhoda.sh`)
+2. **Usuario**
+3. **Contraseña**
+
+Sin puerto, sin initial path, **sin API key**. La raíz de la biblioteca la resuelve el servidor (`GET /v1/library/browse?path=` vacío = home del usuario).
+
+Auth de biblioteca: **HTTP Basic** (`Authorization: Basic base64(user:pass)`).  
+Para stream/cover (mpv no manda headers): aceptar las mismas credenciales embebidas en la URL `https://user:pass@host/v1/library/tracks/{id}/stream`.
+
+Usar las **mismas cuentas** del backoffice vhoda (email/usuario + password). No inventar un segundo sistema de API keys para Nazrin library.
 
 ### Hosts
-- Público / edge: **`https://fuckspotify.vhoda.sh`** (esto es lo que el usuario pega en Nazrin como host).
-- Origen / backoffice: **`https://vhoda.cl/backoffice`** (misma base de datos; ampliar tablas para metadata y uploads).
+- Público / edge: **`https://fuckspotify.vhoda.sh`**
+- Origen / backoffice: **`https://vhoda.cl/backoffice`** (misma BD; metadata + uploads)
 
-En Nazrin el campo es solo el hostname (`fuckspotify.vhoda.sh`). La app construye `https://{host}` y llama a `/v1/...`.
+Nazrin construye `https://{host}` y llama a `/v1/...`.
 
 ### Objetivo de producto
 1. Subir canciones (FLAC preferido) desde el backoffice.
@@ -246,11 +259,11 @@ En Nazrin el campo es solo el hostname (`fuckspotify.vhoda.sh`). La app construy
 ### Endpoints biblioteca (Nazrin HTTPS)
 
 Base: `https://fuckspotify.vhoda.sh/v1`  
-Auth: igual que scrobble (`Authorization: Bearer` / `X-Nazrin-Key`) o `?key=` en URLs de media (mpv no manda headers custom con facilidad).
+Auth: **HTTP Basic** con usuario/contraseña del backoffice. `401` si fallan.
 
-- `GET /v1/health` → `{ "ok": true, "version": "…", "library": true }`
+- `GET /v1/health` → `{ "ok": true, "version": "…", "library": true }` (puede exigir Basic o ser público; si exige auth, Nazrin ya la manda)
 - `GET /v1/library/browse?path=`  
-  - `path` vacío = raíz.  
+  - `path` vacío = **home del usuario autenticado** (el servidor decide la raíz; Nazrin no envía initial path).  
   - Response:
   ```json
   {
@@ -289,9 +302,10 @@ Auth: igual que scrobble (`Authorization: Bearer` / `X-Nazrin-Key`) o `?key=` en
 ### Backoffice (vhoda.cl)
 - UI de subida multi-archivo FLAC + edición de title/artist/album/cover.
 - Lista estado de transcode.
-- Misma API key / usuarios que el resto del ecosistema vhoda.
+- Mismas cuentas usuario/contraseña que Nazrin usa en HTTPS.
 
 ### Criterio de aceptación (biblioteca)
-- Desde Nazrin: protocolo HTTPS, host `fuckspotify.vhoda.sh`, sin puerto → browse → play Opus → cover + metadata.
+- Desde Nazrin: HTTPS + host + usuario + contraseña (nada más) → browse desde home → play Opus → cover + metadata.
+- Sin API keys ni initial path en el cliente.
 - Un FLAC subido aparece como track solo cuando Opus está `ready`.
-- Scrobble `/v1/plays` sigue funcionando contra la misma BD (`protocol: "https"`).
+- Scrobble `/v1/plays` puede seguir con su auth aparte; la **biblioteca** es Basic user/pass.
