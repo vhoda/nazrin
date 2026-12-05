@@ -37,6 +37,8 @@ class FtpBrowserService {
         );
       case ServerProtocol.smb:
         throw StateError('Usa el navegador SMB para este servidor.');
+      case ServerProtocol.local:
+        throw StateError('Usa el navegador local para esta carpeta.');
     }
   }
 

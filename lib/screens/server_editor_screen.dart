@@ -151,10 +151,11 @@ class _ServerEditorScreenState extends State<ServerEditorScreen> {
               decoration: InputDecoration(labelText: s.protocol),
               items: [
                 for (final protocol in ServerProtocol.values)
-                  DropdownMenuItem(
-                    value: protocol,
-                    child: Text(protocol.label),
-                  ),
+                  if (protocol != ServerProtocol.local)
+                    DropdownMenuItem(
+                      value: protocol,
+                      child: Text(protocol.label),
+                    ),
               ],
               onChanged: (value) {
                 if (value == null) return;

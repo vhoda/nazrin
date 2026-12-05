@@ -12,6 +12,8 @@ import '../services/cover_art_service.dart';
 import '../services/player_controller.dart';
 import '../state/app_state.dart';
 import '../theme/app_theme.dart';
+import '../services/local_folder_picker.dart';
+import '../widgets/add_library_sheet.dart';
 import '../widgets/app_page_route.dart';
 import '../widgets/cover_placeholder.dart';
 import '../widgets/inset_group.dart';
@@ -40,7 +42,7 @@ class HomeScreen extends StatelessWidget {
         else ...[
           SliverToBoxAdapter(
             child: _SectionHeader(
-              title: s.servers,
+              title: s.libraries,
               onTrailing: () {
                 Navigator.of(context).push(
                   appPageRoute(builder: (_) => const ServersScreen()),
@@ -86,6 +88,28 @@ class HomeScreen extends StatelessWidget {
   }
 
   static Future<void> _openEditor(BuildContext context) async {
+    final choice = await showAddLibrarySheet(context);
+    if (!context.mounted || choice == null) return;
+    if (choice == AddLibraryChoice.local) {
+      final s = AppStrings.of(context);
+      try {
+        final saved = await LocalFolderPicker().pickAndSave();
+        if (!context.mounted) return;
+        if (saved == null) {
+          TopToast.show(context, message: s.localFolderMissing, isError: false);
+          return;
+        }
+        await context.read<AppState>().refresh();
+        if (!context.mounted) return;
+        TopToast.show(context, message: s.localFolderSaved, isError: false);
+        await _openBrowser(context, saved);
+      } catch (error) {
+        if (context.mounted) {
+          TopToast.show(context, message: '$error');
+        }
+      }
+      return;
+    }
     await Navigator.of(context)
         .push(appPageRoute(builder: (_) => const ServerEditorScreen()));
     if (context.mounted) {
@@ -120,6 +144,7 @@ class HomeScreen extends StatelessWidget {
       ServerProtocol.sftp => Icons.terminal_rounded,
       ServerProtocol.ftps => Icons.lock_rounded,
       ServerProtocol.ftp => Icons.cloud_rounded,
+      ServerProtocol.local => Icons.folder_rounded,
     };
   }
 }
@@ -155,7 +180,9 @@ class ContenedorServers extends StatelessWidget {
             for (final server in state.servers.take(8))
               InsetTile(
                 title: server.name,
-                subtitle: '${server.protocol.label} · ${server.host}',
+                subtitle: server.isLocal
+                    ? '${server.protocol.label} · ${server.name}'
+                    : '${server.protocol.label} · ${server.host}',
                 leading: CircleAvatar(
                   backgroundColor: scheme.primaryContainer,
                   child: Icon(

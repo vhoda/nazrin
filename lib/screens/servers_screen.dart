@@ -3,10 +3,13 @@ import 'package:provider/provider.dart';
 
 import '../l10n/app_strings.dart';
 import '../models/server_config.dart';
+import '../services/local_folder_picker.dart';
 import '../state/app_state.dart';
+import '../widgets/add_library_sheet.dart';
 import '../widgets/app_page_route.dart';
 import '../widgets/inset_group.dart';
 import '../widgets/large_title.dart';
+import '../widgets/top_toast.dart';
 import 'browser_screen.dart';
 import 'server_editor_screen.dart';
 
@@ -21,7 +24,7 @@ class ServersScreen extends StatelessWidget {
 
     return Scaffold(
       floatingActionButton: FloatingActionButton(
-        onPressed: () => _edit(context),
+        onPressed: () => _add(context),
         tooltip: s.add,
         child: const Icon(Icons.add),
       ),
@@ -30,7 +33,7 @@ class ServersScreen extends StatelessWidget {
           SliverToBoxAdapter(
             child: SafeArea(
               bottom: false,
-              child: LargeTitle(s.servers),
+              child: LargeTitle(s.libraries),
             ),
           ),
           if (state.servers.isEmpty)
@@ -42,7 +45,8 @@ class ServersScreen extends StatelessWidget {
                   child: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      Icon(Icons.dns_rounded, size: 56, color: scheme.primary),
+                      Icon(Icons.library_music_rounded,
+                          size: 56, color: scheme.primary),
                       const SizedBox(height: 12),
                       Text(
                         s.connectNas,
@@ -68,8 +72,9 @@ class ServersScreen extends StatelessWidget {
                   for (final server in state.servers)
                     InsetTile(
                       title: server.name,
-                      subtitle:
-                          '${server.protocol.label} · ${server.host}:${server.port}',
+                      subtitle: server.isLocal
+                          ? '${server.protocol.label} · ${server.localRootPath}'
+                          : '${server.protocol.label} · ${server.host}:${server.port}',
                       leading: CircleAvatar(
                         backgroundColor: scheme.secondaryContainer,
                         child: Icon(
@@ -112,7 +117,46 @@ class ServersScreen extends StatelessWidget {
     );
   }
 
+  Future<void> _add(BuildContext context) async {
+    final choice = await showAddLibrarySheet(context);
+    if (!context.mounted || choice == null) return;
+    if (choice == AddLibraryChoice.local) {
+      await _addLocal(context);
+      return;
+    }
+    await _edit(context);
+  }
+
+  Future<void> _addLocal(
+    BuildContext context, {
+    ServerConfig? existing,
+  }) async {
+    final s = AppStrings.of(context);
+    try {
+      final saved = await LocalFolderPicker().pickAndSave(existing: existing);
+      if (!context.mounted) return;
+      if (saved == null) {
+        TopToast.show(context, message: s.localFolderMissing, isError: false);
+        return;
+      }
+      await context.read<AppState>().refresh();
+      if (!context.mounted) return;
+      TopToast.show(context, message: s.localFolderSaved, isError: false);
+      Navigator.of(context).push(
+        appPageRoute(builder: (_) => BrowserScreen(server: saved)),
+      );
+    } catch (error) {
+      if (context.mounted) {
+        TopToast.show(context, message: '$error');
+      }
+    }
+  }
+
   Future<void> _edit(BuildContext context, {ServerConfig? server}) async {
+    if (server?.isLocal == true) {
+      await _addLocal(context, existing: server);
+      return;
+    }
     await Navigator.of(context).push(
       appPageRoute(
         builder: (_) => ServerEditorScreen(existing: server),
@@ -129,6 +173,7 @@ class ServersScreen extends StatelessWidget {
       ServerProtocol.sftp => Icons.terminal_rounded,
       ServerProtocol.ftps => Icons.lock_rounded,
       ServerProtocol.ftp => Icons.cloud_rounded,
+      ServerProtocol.local => Icons.folder_rounded,
     };
   }
 }

@@ -2,13 +2,15 @@ enum ServerProtocol {
   smb,
   ftp,
   ftps,
-  sftp;
+  sftp,
+  local;
 
   String get label => switch (this) {
         ServerProtocol.smb => 'SMB',
         ServerProtocol.ftp => 'FTP',
         ServerProtocol.ftps => 'FTPS',
         ServerProtocol.sftp => 'SFTP',
+        ServerProtocol.local => 'Local',
       };
 
   int get defaultPort => switch (this) {
@@ -16,6 +18,7 @@ enum ServerProtocol {
         ServerProtocol.ftp => 21,
         ServerProtocol.ftps => 990,
         ServerProtocol.sftp => 22,
+        ServerProtocol.local => 0,
       };
 
   static ServerProtocol fromName(String name) =>
@@ -49,10 +52,14 @@ class ServerConfig {
   final DateTime? createdAt;
 
   bool get isSmb => protocol == ServerProtocol.smb;
+  bool get isLocal => protocol == ServerProtocol.local;
   bool get isFtpFamily =>
       protocol == ServerProtocol.ftp ||
       protocol == ServerProtocol.ftps ||
       protocol == ServerProtocol.sftp;
+
+  /// Absolute folder path for [ServerProtocol.local] libraries.
+  String get localRootPath => host;
 
   ServerConfig copyWith({
     String? id,

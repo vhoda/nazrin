@@ -149,12 +149,17 @@ class _QueueTileState extends State<_QueueTile> {
   }
 
   String get _artist {
-    if (isModuleFile(widget.track.path)) {
-      return fileNameOf(widget.track.path);
-    }
     final fromTrack = widget.track.artist?.trim();
-    if (fromTrack != null && fromTrack.isNotEmpty) return fromTrack;
-    final parsed = parseTrackName(fileNameOf(widget.track.path));
+    final fileName = fileNameOf(widget.track.path);
+    if (fromTrack != null &&
+        fromTrack.isNotEmpty &&
+        fromTrack != fileName) {
+      return fromTrack;
+    }
+    if (needsWavTranscode(widget.track.path)) {
+      return fileName;
+    }
+    final parsed = parseTrackName(fileName);
     if (parsed.artist != null && parsed.artist!.isNotEmpty) {
       return parsed.artist!;
     }

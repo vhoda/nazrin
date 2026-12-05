@@ -3,11 +3,14 @@ import 'dart:io';
 import 'package:dart_smb2/dart_smb2.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
+import 'package:saf/saf.dart';
 
 import '../data/server_repository.dart';
 import '../models/server_config.dart';
 import '../models/track_item.dart';
+import 'audio_extensions.dart';
 import 'ftp_browser_service.dart';
+import 'local_browser_service.dart';
 
 /// Downloads upcoming tracks locally. Modules stay as original files (no WAV).
 class QueuePrefetchService {
@@ -73,6 +76,11 @@ class QueuePrefetchService {
     final existing = await localUriFor(track);
     if (existing != null) return File(existing.toFilePath());
 
+    if (track.protocol == ServerProtocol.local ||
+        (await _servers.getServer(track.serverId))?.isLocal == true) {
+      return _ensureLocalFile(track);
+    }
+
     final server = await _servers.getServer(track.serverId);
     if (server == null) {
       throw StateError('missing server');
@@ -116,6 +124,32 @@ class QueuePrefetchService {
     await part.rename(file.path);
     _ready[_key(track)] = file.path;
     return file;
+  }
+
+  Future<File> _ensureLocalFile(TrackItem track) async {
+    if (isContentUri(track.path)) {
+      if (!Platform.isAndroid) {
+        throw StateError('URI content:// solo en Android');
+      }
+      final dir = await _dir();
+      final safeName =
+          '${track.serverId}_${fileNameOf(track.path).replaceAll(RegExp(r'[^\w\.\-]'), '_')}';
+      final file = File(p.join(dir.path, safeName.isEmpty ? 'local.bin' : safeName));
+      await file.parent.create(recursive: true);
+      await Saf().copyToLocalFile(track.path, file.path);
+      if (!await file.exists() || await file.length() == 0) {
+        throw StateError('No se pudo leer el archivo local');
+      }
+      _ready[_key(track)] = file.path;
+      return file;
+    }
+
+    final local = File(track.path);
+    if (!await local.exists() || await local.length() == 0) {
+      throw StateError('Archivo local ausente: ${p.basename(track.path)}');
+    }
+    _ready[_key(track)] = local.path;
+    return local;
   }
 
   Future<void> clear() async {

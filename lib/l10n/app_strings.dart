@@ -16,10 +16,26 @@ class AppStrings {
 
   String get appName => 'Nazrin';
   String get tagline => _es
-      ? 'Tu biblioteca remota, con codecs de verdad.'
-      : 'Your remote library, with real codecs.';
+      ? 'Tu biblioteca remota y local, con codecs de verdad.'
+      : 'Your remote and local library, with real codecs.';
   String get home => _es ? 'Inicio' : 'Home';
   String get servers => _es ? 'Servidores' : 'Servers';
+  String get libraries => _es ? 'Bibliotecas' : 'Libraries';
+  String get addRemoteServer => _es ? 'Servidor remoto' : 'Remote server';
+  String get addRemoteServerHint => 'SMB, FTP, FTPS o SFTP';
+  String get addLocalFolder => _es ? 'Carpeta local' : 'Local folder';
+  String get addLocalFolderHint => _es
+      ? 'Desde Files / En mi iPhone o el gestor de Android'
+      : 'From Files / On My iPhone or Android file manager';
+  String get pickLocalFolder =>
+      _es ? 'Elegir carpeta' : 'Choose folder';
+  String get localFolderSaved =>
+      _es ? 'Carpeta agregada' : 'Folder added';
+  String get localFolderMissing => _es
+      ? 'No se eligió ninguna carpeta'
+      : 'No folder was selected';
+  String get changeLocalFolder =>
+      _es ? 'Cambiar carpeta' : 'Change folder';
   String get settings => _es ? 'Ajustes' : 'Settings';
   String get nowPlaying => _es ? 'Reproduciendo' : 'Now Playing';
   String get queue => _es ? 'Cola' : 'Queue';
@@ -55,12 +71,15 @@ class AppStrings {
   String get noHistoryHint => _es ? 'Cuando reproduzcas, aparecerá aquí' : 'It will show up here after you play something';
   String get noRecentPlays => _es ? 'Sin reproducciones recientes' : 'No recent plays';
   String get wrappedHint => _es ? 'El Wrapped futuro usará estos datos' : 'Future Wrapped will use this data';
-  String get addServer => _es ? 'Agregar un servidor' : 'Add a server';
-  String get addServerHint => 'SMB, FTP, FTPS o SFTP';
-  String get connectNas => _es ? 'Conectá tu NAS o FTP' : 'Connect your NAS or FTP';
+  String get addServer => _es ? 'Agregar biblioteca' : 'Add library';
+  String get addServerHint => _es
+      ? 'SMB, FTP o una carpeta del teléfono'
+      : 'SMB, FTP or a folder on this phone';
+  String get connectNas =>
+      _es ? 'Agregá un servidor o carpeta' : 'Add a server or folder';
   String get connectNasHint => _es
-      ? 'SMB 2/3, FTP, FTPS y SFTP. Las contraseñas viven en el llavero del teléfono.'
-      : 'SMB 2/3, FTP, FTPS and SFTP. Passwords stay in the device keychain.';
+      ? 'NAS por SMB/FTP, o música local desde Files / En mi iPhone.'
+      : 'NAS over SMB/FTP, or local music from Files / On My iPhone.';
   String get localHistory => _es ? 'Historial local' : 'Local history';
   String historyReady(int count) => _es
       ? '$count eventos listos para un Wrapped futuro'
@@ -89,8 +108,8 @@ class AppStrings {
   String get appVersion => _es ? 'Versión' : 'Version';
   String get openmptSupport => _es ? 'Soporte OpenMPT' : 'OpenMPT support';
   String get openmptHint => _es
-      ? 'Los módulos se decodifican a WAV con libopenmpt'
-      : 'Modules are decoded to WAV with libopenmpt';
+      ? 'Módulos/chip a WAV (libopenmpt/libgme); título interno del archivo'
+      : 'Modules/chip → WAV (libopenmpt/libgme); uses embedded song title';
   String get coverArt => _es ? 'Carátulas' : 'Cover art';
   String get coverArtHint => _es
       ? 'Lee cover/folder/front de la carpeta; si no hay, #19191A'

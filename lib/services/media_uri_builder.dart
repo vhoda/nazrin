@@ -13,6 +13,10 @@ class MediaUriBuilder {
     required TrackItem track,
     int? size,
   }) async {
+    if (server.protocol == ServerProtocol.local) {
+      return Uri.file(track.path);
+    }
+
     if (server.protocol == ServerProtocol.smb) {
       final share = track.share ?? server.share;
       if (share == null || share.isEmpty) {

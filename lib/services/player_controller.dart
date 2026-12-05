@@ -8,10 +8,12 @@ import '../data/history_repository.dart';
 import '../data/playback_session_store.dart';
 import '../data/server_repository.dart';
 import '../models/playback_event.dart';
+import '../models/server_config.dart';
 import '../models/track_item.dart';
 import '../services/audio_extensions.dart';
 import 'cover_art_service.dart';
 import 'ftp_range_proxy.dart';
+import 'local_browser_service.dart';
 import 'media_uri_builder.dart';
 import 'module_transcoder.dart';
 import 'queue_prefetch_service.dart';
@@ -324,7 +326,11 @@ class PlayerController extends ChangeNotifier {
     return false;
   }
 
-  Future<void> playTracks(List<TrackItem> tracks, {int startIndex = 0}) async {
+  Future<void> playTracks(
+    List<TrackItem> tracks, {
+    int startIndex = 0,
+    bool play = true,
+  }) async {
     await initialize();
     if (tracks.isEmpty) return;
     final gen = ++_playGeneration;
@@ -352,9 +358,10 @@ class PlayerController extends ChangeNotifier {
       // Prepare current first (modules decode to WAV here — never mid-playlist-fail).
       final currentMedia = await _mediaFor(queue[index]);
       if (gen != _playGeneration) return;
-      await _player!.open(currentMedia, play: true);
+      await _player!.open(currentMedia, play: play);
       if (gen != _playGeneration) return;
       switchingTrack = false;
+      buffering = false;
       notifyListeners();
       unawaited(persistSession());
 
@@ -452,15 +459,58 @@ class PlayerController extends ChangeNotifier {
     }
   }
 
+  void _applyModuleTags(TrackItem track, ModuleTags tags) {
+    final qi = queue.indexWhere(
+      (t) => t.id == track.id || t.path == track.path,
+    );
+    if (qi < 0) return;
+    final current = queue[qi];
+    final nextTitle = tags.title?.trim();
+    final nextArtist = tags.artist?.trim();
+    final nextAlbum = tags.album?.trim();
+    final updated = current.copyWith(
+      title: (nextTitle != null && nextTitle.isNotEmpty)
+          ? nextTitle
+          : current.title,
+      artist: (nextArtist != null && nextArtist.isNotEmpty)
+          ? nextArtist
+          : current.artist,
+      album: (nextAlbum != null && nextAlbum.isNotEmpty)
+          ? nextAlbum
+          : current.album,
+    );
+    if (identical(updated, current) ||
+        (updated.title == current.title &&
+            updated.artist == current.artist &&
+            updated.album == current.album)) {
+      return;
+    }
+    queue[qi] = updated;
+    if (index == qi) lastPlayed = updated;
+    notifyListeners();
+  }
+
   Future<Media> _mediaFor(TrackItem track) async {
     final needsWav = needsWavTranscode(track.path);
     late final Uri uri;
+    var resolved = track;
 
     if (needsWav) {
       // mpv lacks libopenmpt/libgme — decode ahead of time to a small LRU WAV.
       final local = await _prefetch.ensureLocal(track);
       final wav = await ModuleTranscoder.toWav(local);
+      final tags = ModuleTranscoder.tagsFor(local) ??
+          await ModuleTranscoder.probeTags(local);
+      _applyModuleTags(track, tags);
+      final qi = queue.indexWhere(
+        (t) => t.id == track.id || t.path == track.path,
+      );
+      if (qi >= 0) resolved = queue[qi];
       uri = Uri.file(wav.path);
+    } else if (track.protocol == ServerProtocol.local ||
+        isContentUri(track.path)) {
+      final local = await _prefetch.ensureLocal(track);
+      uri = Uri.file(local.path);
     } else {
       final cached = await _prefetch.localUriFor(track);
       if (cached != null) {
@@ -470,22 +520,32 @@ class PlayerController extends ChangeNotifier {
         if (server == null) {
           throw StateError('server missing');
         }
-        final password = await _servers.passwordFor(server.id);
-        uri = await _uriBuilder.build(
-          server: server,
-          password: password,
-          track: track,
-        );
+        if (server.isLocal) {
+          final local = await _prefetch.ensureLocal(track);
+          uri = Uri.file(local.path);
+        } else {
+          final password = await _servers.passwordFor(server.id);
+          uri = await _uriBuilder.build(
+            server: server,
+            password: password,
+            track: track,
+          );
+        }
       }
     }
 
+    final title = resolved.title.trim().isNotEmpty
+        ? resolved.title.trim()
+        : titleFromFileName(resolved.path);
     final extras = <String, Object?>{
-      'title': track.title,
-      'trackId': track.id,
-      'path': track.path,
-      'ext': extensionOf(track.path),
-      if (track.artist?.trim().isNotEmpty == true) 'artist': track.artist!.trim(),
-      if (track.album?.trim().isNotEmpty == true) 'album': track.album!.trim(),
+      'title': title,
+      'trackId': resolved.id,
+      'path': resolved.path,
+      'ext': extensionOf(resolved.path),
+      if (resolved.artist?.trim().isNotEmpty == true)
+        'artist': resolved.artist!.trim(),
+      if (resolved.album?.trim().isNotEmpty == true)
+        'album': resolved.album!.trim(),
     };
 
     return Media(uri.toString(), extras: extras);
@@ -616,7 +676,9 @@ class PlayerController extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> restoreSession({bool autoplay = true}) async {
+  /// Restores queue + position. Never auto-starts audio unless [autoplay] is
+  /// explicitly true (cold start must stay silent).
+  Future<void> restoreSession({bool autoplay = false}) async {
     if (queue.isNotEmpty) return;
     final session = await _sessions.load();
     if (session == null || session.queue.isEmpty) return;
@@ -624,7 +686,11 @@ class PlayerController extends ChangeNotifier {
     lastPlayed = session.queue[start];
     notifyListeners();
     try {
-      await playTracks(session.queue, startIndex: start);
+      await playTracks(
+        session.queue,
+        startIndex: start,
+        play: autoplay && session.wasPlaying,
+      );
       final seekTo = Duration(milliseconds: session.positionMs);
       if (seekTo > const Duration(seconds: 2)) {
         await seek(seekTo);
@@ -684,18 +750,18 @@ class PlayerController extends ChangeNotifier {
   String get displayTitle {
     final track = current ?? lastPlayed;
     if (track == null) return '';
-    // Always prefer our queue title so UI tracks the selected song even when
-    // mpv still reports tags from a previous/demuxed file (WAV modules).
+    // Prefer queue title (modules get internal song name after probe).
     if (track.title.trim().isNotEmpty) return track.title.trim();
-    if (isCurrentModule) return titleFromFileName(track.path);
     final meta = _meta('title');
-    if (meta.isNotEmpty && meta != track.path && meta != fileNameOf(track.path)) {
+    final fileName = fileNameOf(track.path);
+    if (meta.isNotEmpty && meta != track.path && meta != fileName) {
       return meta;
     }
     final mediaTitle = _meta('media-title');
     if (mediaTitle.isNotEmpty &&
         mediaTitle != track.path &&
-        mediaTitle != fileNameOf(track.path)) {
+        mediaTitle != fileName &&
+        !mediaTitle.contains('nazrin_modules')) {
       return mediaTitle;
     }
     return titleFromFileName(track.path);
@@ -704,14 +770,19 @@ class PlayerController extends ChangeNotifier {
   String get displayArtist {
     final track = current ?? lastPlayed;
     if (track == null) return '';
-    if (isCurrentModule) {
-      return displayFileName;
-    }
     final fromTrack = track.artist?.trim();
-    if (fromTrack != null && fromTrack.isNotEmpty) return fromTrack;
+    if (fromTrack != null &&
+        fromTrack.isNotEmpty &&
+        fromTrack != fileNameOf(track.path)) {
+      return fromTrack;
+    }
     for (final key in ['artist', 'album_artist', 'albumartist', 'composer']) {
       final value = _meta(key);
       if (value.isNotEmpty) return value;
+    }
+    if (isCurrentModule) {
+      // Subtitle fallback: original filename so you still know which file.
+      return displayFileName;
     }
     final parsed = parseTrackName(fileNameOf(track.path));
     if (parsed.artist != null && parsed.artist!.isNotEmpty) {
@@ -721,12 +792,11 @@ class PlayerController extends ChangeNotifier {
   }
 
   String get displayAlbum {
-    if (isCurrentModule) return '';
     final track = current ?? lastPlayed;
-    final meta = _meta('album');
-    if (meta.isNotEmpty) return meta;
     final fromTrack = track?.album?.trim();
     if (fromTrack != null && fromTrack.isNotEmpty) return fromTrack;
+    final meta = _meta('album');
+    if (meta.isNotEmpty) return meta;
     return '';
   }
 

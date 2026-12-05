@@ -33,7 +33,8 @@ class _ShellScreenState extends State<ShellScreen> {
     if (state.loading) return;
     _restoredFooter = true;
     final player = context.read<PlayerController>();
-    await player.restoreSession(autoplay: true);
+    // Cold start / return to app: restore queue silently — never auto-play.
+    await player.restoreSession(autoplay: false);
     if (player.footerTrack != null) return;
 
     final event = state.continueListening.isNotEmpty
@@ -122,9 +123,9 @@ class _ShellScreenState extends State<ShellScreen> {
                   label: s.home,
                 ),
                 NavigationDestination(
-                  icon: const Icon(Icons.dns_outlined),
-                  selectedIcon: const Icon(Icons.dns_rounded),
-                  label: s.servers,
+                  icon: const Icon(Icons.library_music_outlined),
+                  selectedIcon: const Icon(Icons.library_music_rounded),
+                  label: s.libraries,
                 ),
                 NavigationDestination(
                   icon: const Icon(Icons.tune_outlined),

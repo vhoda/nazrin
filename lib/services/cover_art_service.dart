@@ -9,8 +9,11 @@ import 'package:path_provider/path_provider.dart';
 import '../data/server_repository.dart';
 import '../models/server_config.dart';
 import '../models/track_item.dart';
+import 'package:saf/saf.dart';
+
 import 'audio_extensions.dart';
 import 'ftp_browser_service.dart';
+import 'local_browser_service.dart';
 
 /// Shared lightweight cover cache (memory + disk, resized).
 class CoverArtService {
@@ -153,7 +156,28 @@ class CoverArtService {
         if (await local.exists()) {
           await local.delete();
         }
-        if (server.protocol == ServerProtocol.smb) {
+        if (server.protocol == ServerProtocol.local) {
+          final folder = folderPath.trim().isEmpty
+              ? server.localRootPath
+              : folderPath;
+          if (isContentUri(folder) || isContentUri(server.localRootPath)) {
+            if (!Platform.isAndroid) continue;
+            final kids = await Saf().list(folder);
+            final match = kids.cast<SafDocumentFile?>().firstWhere(
+                  (e) =>
+                      e != null &&
+                      !e.isDir &&
+                      e.name.toLowerCase() == name.toLowerCase(),
+                  orElse: () => null,
+                );
+            if (match == null) continue;
+            await Saf().copyToLocalFile(match.uri, local.path);
+          } else {
+            final source = File(joinRemotePath(folder, name));
+            if (!await source.exists()) continue;
+            await source.copy(local.path);
+          }
+        } else if (server.protocol == ServerProtocol.smb) {
           final shareName = share ?? server.share;
           if (shareName == null || shareName.isEmpty) continue;
           final pool = await Smb2Pool.connect(

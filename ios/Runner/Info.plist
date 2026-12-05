@@ -10,6 +10,14 @@
 	<string>Nazrin</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Nazrin necesita la red local para conectar a tus servidores SMB y FTP.</string>
+	<key>LSSupportsOpeningDocumentsInPlace</key>
+	<true/>
+	<key>UIFileSharingEnabled</key>
+	<true/>
+	<key>UISupportsDocumentBrowser</key>
+	<true/>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>Nazrin usa carpetas locales para reproducir tu música sin un servidor.</string>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_smb._tcp</string>

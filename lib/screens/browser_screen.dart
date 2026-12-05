@@ -86,7 +86,13 @@ class _BrowserScreenState extends State<BrowserScreen> {
     try {
       final state = context.read<AppState>();
       final password = await state.passwordFor(widget.server);
-      if (widget.server.isSmb && (_share == null || _share!.isEmpty)) {
+      if (widget.server.isLocal) {
+        _shares = [];
+        _entries = await state.local.listDirectory(
+          rootPath: widget.server.localRootPath,
+          path: widget.path,
+        );
+      } else if (widget.server.isSmb && (_share == null || _share!.isEmpty)) {
         _shares = await state.smb.listShares(
           server: widget.server,
           password: password,
@@ -118,14 +124,20 @@ class _BrowserScreenState extends State<BrowserScreen> {
   }
 
   Future<void> _loadFolderCover() async {
-    if (widget.server.isSmb && (_share == null || _share!.isEmpty)) return;
+    if (widget.server.isSmb &&
+        !widget.server.isLocal &&
+        (_share == null || _share!.isEmpty)) {
+      return;
+    }
     if (_entries.every((e) => e.isDirectory)) return;
     setState(() => _coverLoading = true);
     try {
       CoverArtService.instance.invalidateMisses();
       final bytes = await CoverArtService.instance.coverForFolder(
         serverId: widget.server.id,
-        folderPath: widget.path,
+        folderPath: widget.server.isLocal && widget.path.isEmpty
+            ? widget.server.localRootPath
+            : widget.path,
         share: _share,
         force: true,
       );
@@ -177,9 +189,10 @@ class _BrowserScreenState extends State<BrowserScreen> {
           id: _uuid.v4(),
           serverId: widget.server.id,
           protocol: widget.server.protocol,
+          // Modules get the embedded song title when decoded; filename is temporary.
           title: parsed.title,
           path: audio.path,
-          artist: isModuleFile(audio.name) ? audio.name : parsed.artist,
+          artist: needsWavTranscode(audio.name) ? null : parsed.artist,
           share: _share,
           album: folderLabel,
         ),
@@ -209,11 +222,15 @@ class _BrowserScreenState extends State<BrowserScreen> {
       _scrollOnceToPlaying(highlightPath);
     }
 
-    final title = widget.server.isSmb && (_share == null || _share!.isEmpty)
-        ? s.shares
-        : (widget.path.isEmpty
-            ? (_share ?? widget.server.name)
-            : fileNameOf(widget.path));
+    final title = widget.server.isLocal
+        ? (widget.path.isEmpty
+            ? widget.server.name
+            : fileNameOf(widget.path))
+        : widget.server.isSmb && (_share == null || _share!.isEmpty)
+            ? s.shares
+            : (widget.path.isEmpty
+                ? (_share ?? widget.server.name)
+                : fileNameOf(widget.path));
 
     return Scaffold(
       appBar: AppBar(
