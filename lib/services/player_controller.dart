@@ -178,13 +178,22 @@ class PlayerController extends ChangeNotifier {
 
   void _startOpenmptUiTick() {
     _openmptUiTick?.cancel();
-    // ~4 Hz is enough for the scrubber; higher rates jank the whole UI.
-    _openmptUiTick = Timer.periodic(const Duration(milliseconds: 250), (_) {
+    // ~5 Hz scrubber; keep duration locked to OpenMPT (never mpv PCM length).
+    _openmptUiTick = Timer.periodic(const Duration(milliseconds: 200), (_) {
       final eng = _openmpt;
       if (eng == null || _liveSeeking) return;
+      var dirty = false;
+      if (eng.duration > Duration.zero && eng.duration != duration) {
+        duration = eng.duration;
+        _moduleDuration = eng.duration;
+        dirty = true;
+      }
       final next = eng.position;
-      if ((next.inMilliseconds - position.inMilliseconds).abs() < 80) return;
-      position = next;
+      if ((next.inMilliseconds - position.inMilliseconds).abs() >= 40) {
+        position = next;
+        dirty = true;
+      }
+      if (!dirty) return;
       _scheduleSessionPersist();
       notifyListeners();
     });
@@ -217,12 +226,13 @@ class PlayerController extends ChangeNotifier {
     await _player!.setMediaSession(
       const MediaSession(autoApplyPlaylistNavigation: false),
     );
-    await _player!.setPrefetchPlaylist(true);
+    await _player!.setPrefetchPlaylist(false);
+    // Low initial buffer for HTTPS Opus streams (fuckspotify TTFB guide).
     await _player!.setCache(
       const CacheSettings(
         mode: Cache.yes,
-        secs: Duration(seconds: 90),
-        onDisk: true,
+        secs: Duration(seconds: 8),
+        onDisk: false,
         pause: true,
         pauseWait: Duration(seconds: 1),
         pauseInitial: true,
@@ -230,9 +240,9 @@ class PlayerController extends ChangeNotifier {
     );
     await _player!.setDemuxer(
       const DemuxerSettings(
-        maxBytes: 64 * 1024 * 1024,
-        maxBackBytes: 16 * 1024 * 1024,
-        readahead: Duration(seconds: 12),
+        maxBytes: 8 * 1024 * 1024,
+        maxBackBytes: 2 * 1024 * 1024,
+        readahead: Duration(seconds: 2),
       ),
     );
 
@@ -440,7 +450,8 @@ class PlayerController extends ChangeNotifier {
     unawaited(_pushMediaSession());
     final keep = previousCoverBytes;
     if (keep == null || keep.isEmpty) return;
-    Timer(const Duration(milliseconds: 480), () {
+    // Let blur → sharp animation finish before dropping previousBytes.
+    Timer(const Duration(milliseconds: 560), () {
       if (identical(previousCoverBytes, keep) ||
           (previousCoverBytes != null &&
               previousCoverBytes!.length == keep.length)) {
@@ -938,11 +949,21 @@ class PlayerController extends ChangeNotifier {
     return Media(uri.toString(), extras: extras);
   }
 
-  Future<void> _prefetchAround() {
-    return _prefetch.prefetchUpcoming(
+  Future<void> _prefetchAround() async {
+    final i = index;
+    if (i < 0 || i >= queue.length) return;
+    final cur = queue[i];
+    // HTTPS: stream-only — warm next cover, never download full audio.
+    if (cur.protocol == ServerProtocol.https) {
+      final next = i + 1 < queue.length ? queue[i + 1] : null;
+      if (next != null) {
+        unawaited(_covers.coverForTrack(next));
+      }
+      return;
+    }
+    await _prefetch.prefetchUpcoming(
       queue: queue,
-      currentIndex: index,
-      // More ahead on network so rapid next has local files ready.
+      currentIndex: i,
       count: 4,
     );
   }
@@ -958,12 +979,7 @@ class PlayerController extends ChangeNotifier {
 
   Future<void> seek(Duration value) async {
     final track = current;
-    // Modules / chip: rebuild at target — live setPosition alone left the
-    // scrubber dead (PCM + UI clock out of sync).
-    if (track != null &&
-        needsWavTranscode(track.path) &&
-        (_openmpt != null || _liveModule != null)) {
-      if (_liveSeeking) return;
+    if (track != null && needsWavTranscode(track.path)) {
       var target = value < Duration.zero ? Duration.zero : value;
       final cap = _moduleDuration ?? duration;
       if (cap > Duration.zero) {
@@ -972,46 +988,60 @@ class PlayerController extends ChangeNotifier {
           target = maxSeek < Duration.zero ? Duration.zero : maxSeek;
         }
       }
-      final gen = _playGeneration;
-      final wasPlaying = playing;
-      _liveSeeking = true;
-      switchingTrack = true;
-      buffering = true;
-      position = target;
-      notifyListeners();
-      await _stopLiveModule();
-      if (gen != _playGeneration) {
-        _liveSeeking = false;
-        switchingTrack = false;
-        buffering = false;
+
+      // OpenMPT: live seek — same clock as scrubber (no PCM rebuild).
+      final openmpt = _openmpt;
+      if (openmpt != null) {
+        openmpt.seekTo(target);
+        position = target;
+        notifyListeners();
         return;
       }
-      try {
-        await _playLiveModule(
-          track,
-          play: wasPlaying,
-          startAt: target,
-          gen: gen,
-        );
+
+      // Chip / FFmpeg live: rebuild at target.
+      if (_liveModule != null) {
+        if (_liveSeeking) return;
+        final gen = _playGeneration;
+        final wasPlaying = playing;
+        _liveSeeking = true;
+        switchingTrack = true;
+        buffering = true;
+        position = target;
+        notifyListeners();
+        await _stopLiveModule();
         if (gen != _playGeneration) {
           _liveSeeking = false;
+          switchingTrack = false;
+          buffering = false;
           return;
         }
-        position = target;
-        switchingTrack = false;
-        buffering = false;
-        _liveSeeking = false;
-        notifyListeners();
-      } catch (error) {
-        final text = _friendlyError(error);
-        errorMessage = text;
-        onUserError?.call(text);
-        switchingTrack = false;
-        buffering = false;
-        _liveSeeking = false;
-        notifyListeners();
+        try {
+          await _playLiveModule(
+            track,
+            play: wasPlaying,
+            startAt: target,
+            gen: gen,
+          );
+          if (gen != _playGeneration) {
+            _liveSeeking = false;
+            return;
+          }
+          position = target;
+          switchingTrack = false;
+          buffering = false;
+          _liveSeeking = false;
+          notifyListeners();
+        } catch (error) {
+          final text = _friendlyError(error);
+          errorMessage = text;
+          onUserError?.call(text);
+          switchingTrack = false;
+          buffering = false;
+          _liveSeeking = false;
+          notifyListeners();
+        }
+        return;
       }
-      return;
     }
     await _player?.seek(value);
   }
@@ -1162,6 +1192,18 @@ class PlayerController extends ChangeNotifier {
     var text = '$error';
     if (text.startsWith('Bad state: ')) {
       text = text.substring(11);
+    }
+    final lower = text.toLowerCase();
+    if (lower.contains('401') ||
+        lower.contains('unauthorized') ||
+        lower.contains('usuario o contraseña')) {
+      return 'Usuario o contraseña incorrectos';
+    }
+    if (lower.contains('404') || lower.contains('not found')) {
+      return 'Pista o recurso no encontrado';
+    }
+    if (lower.contains('timeout') || lower.contains('timed out')) {
+      return 'Tiempo de espera de red agotado';
     }
     if (text.length > 220) {
       text = '${text.substring(0, 220)}…';

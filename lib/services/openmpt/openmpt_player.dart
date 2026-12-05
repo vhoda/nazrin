@@ -118,6 +118,26 @@ class _Session {
   bool get supportsMute => _modExt != null && _modExt != nullptr && _b.hasMute;
 
   Duration get position {
+    // Prefer libopenmpt's own playhead — same clock as [duration].
+    // Sample-clock alone drifted vs get_duration_seconds and left the
+    // scrubber stuck around mid-track on many modules.
+    try {
+      if (!_stopped && _mod != nullptr) {
+        final secs = _b.getPositionSeconds(_mod);
+        if (secs.isFinite && secs >= 0) {
+          var ms = (secs * 1000.0).round();
+          if (duration > Duration.zero) {
+            final cap = duration.inMilliseconds;
+            if (_songLoop && cap > 0) {
+              ms = ms % cap;
+            } else if (ms > cap) {
+              ms = cap;
+            }
+          }
+          return Duration(milliseconds: ms);
+        }
+      }
+    } catch (_) {}
     final rate = format.sampleRate;
     if (rate <= 0 || _clockSamples <= 0) return Duration.zero;
     var ms = (_clockSamples * 1000) ~/ rate;

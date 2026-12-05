@@ -9,7 +9,7 @@ import '../theme/app_theme.dart';
 import '../widgets/app_page_route.dart';
 import '../widgets/cover_placeholder.dart';
 import '../widgets/meta_placeholder.dart';
-import '../widgets/odometer_text.dart';
+import '../widgets/odometer_marquee.dart';
 import '../widgets/oscilloscope_view.dart';
 import 'queue_screen.dart';
 
@@ -216,24 +216,28 @@ class NowPlayingScreen extends StatelessWidget {
                     if (settling && titleRaw.isEmpty)
                       const MetaPlaceholder(widthFactor: 0.62, height: 22)
                     else
-                      OdometerText(
+                      OdometerMarquee(
                         text: title,
                         textAlign: TextAlign.start,
-                        maxLines: 2,
+                        height: 28,
                         style: Theme.of(context).textTheme.headlineSmall
-                            ?.copyWith(fontWeight: FontWeight.w800),
+                            ?.copyWith(
+                              fontWeight: FontWeight.w800,
+                              height: 1.15,
+                            ),
                       ),
                     const SizedBox(height: 8),
                     if (showArtistPlaceholder)
                       const MetaPlaceholder(widthFactor: 0.42, height: 18)
                     else if (artist.isNotEmpty)
-                      OdometerText(
+                      OdometerMarquee(
                         text: artist,
                         textAlign: TextAlign.start,
-                        maxLines: 1,
+                        height: 22,
                         style: Theme.of(context).textTheme.titleMedium?.copyWith(
                               color: scheme.onSurfaceVariant,
                               fontWeight: FontWeight.w600,
+                              height: 1.15,
                             ),
                       ),
                     if (!isModule &&
@@ -242,12 +246,15 @@ class NowPlayingScreen extends StatelessWidget {
                       if (showAlbumPlaceholder)
                         const MetaPlaceholder(widthFactor: 0.32, height: 14)
                       else
-                        OdometerText(
+                        OdometerMarquee(
                           text: album,
                           textAlign: TextAlign.start,
-                          maxLines: 1,
+                          height: 20,
                           style: Theme.of(context).textTheme.bodyMedium
-                              ?.copyWith(color: scheme.onSurfaceVariant),
+                              ?.copyWith(
+                                color: scheme.onSurfaceVariant,
+                                height: 1.15,
+                              ),
                         ),
                     ],
                   ],

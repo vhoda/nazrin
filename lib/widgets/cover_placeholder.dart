@@ -38,7 +38,6 @@ class CoverArtView extends StatelessWidget {
 
     final current = asBytes(bytes);
     final previous = allowPreviousBlur ? asBytes(previousBytes) : null;
-    // Pill only when there is truly no art (not during blur transition).
     final showBadge =
         current == null &&
         previous == null &&
@@ -47,9 +46,9 @@ class CoverArtView extends StatelessWidget {
     final showBlur = previous != null;
     final noteSize = (size * 0.28).clamp(18.0, 96.0);
     final pad = (size * 0.06).clamp(6.0, 16.0);
+    final blurSigma = size > 120 ? 12.0 : 7.0;
+    final cacheW = size > 120 ? 512 : 128;
 
-    // Material + hard clip avoids Hero yellow overflow stripes around the pill.
-    // RepaintBoundary keeps blur off the position-tick paint path.
     return RepaintBoundary(
       child: Material(
         type: MaterialType.transparency,
@@ -65,45 +64,78 @@ class CoverArtView extends StatelessWidget {
               const ColoredBox(color: AppTheme.missingCover),
               if (fallbackColor != AppTheme.missingCover)
                 ColoredBox(color: fallbackColor),
-              // Soft previous cover while loading — low sigma for iPhone perf.
+              // Blurred previous: fades out as the new cover arrives.
               if (showBlur)
-                ImageFiltered(
-                  imageFilter: ImageFilter.blur(
-                    sigmaX: size > 120 ? 10 : 6,
-                    sigmaY: size > 120 ? 10 : 6,
-                    tileMode: TileMode.decal,
-                  ),
-                  child: Image.memory(
-                    previous,
-                    fit: BoxFit.cover,
-                    width: size,
-                    height: size,
-                    gaplessPlayback: true,
-                    filterQuality: FilterQuality.low,
-                    cacheWidth: size > 120 ? 256 : 96,
-                  ),
-                ),
-              if (showBlur && current == null)
-                ColoredBox(color: Colors.black.withValues(alpha: 0.22)),
-              if (current != null)
-                Image.memory(
-                  current,
-                  key: ValueKey(current.hashCode),
-                  fit: BoxFit.cover,
-                  width: size,
-                  height: size,
-                  gaplessPlayback: true,
-                  filterQuality: FilterQuality.medium,
-                  cacheWidth: size > 120 ? 512 : 128,
-                )
-              else if (!showBlur)
-                Center(
-                  child: Icon(
-                    Icons.music_note_rounded,
-                    color: Colors.white38,
-                    size: noteSize,
+                AnimatedOpacity(
+                  opacity: current == null ? 1 : 0,
+                  duration: const Duration(milliseconds: 420),
+                  curve: Curves.easeOutCubic,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      ImageFiltered(
+                        imageFilter: ImageFilter.blur(
+                          sigmaX: blurSigma,
+                          sigmaY: blurSigma,
+                          tileMode: TileMode.decal,
+                        ),
+                        child: Image.memory(
+                          previous,
+                          fit: BoxFit.cover,
+                          width: size,
+                          height: size,
+                          gaplessPlayback: true,
+                          filterQuality: FilterQuality.low,
+                          cacheWidth: size > 120 ? 256 : 96,
+                        ),
+                      ),
+                      ColoredBox(color: Colors.black.withValues(alpha: 0.22)),
+                    ],
                   ),
                 ),
+              // New cover: fade + slight scale in from blur.
+              AnimatedSwitcher(
+                duration: const Duration(milliseconds: 480),
+                switchInCurve: Curves.easeOutCubic,
+                switchOutCurve: Curves.easeInCubic,
+                transitionBuilder: (child, animation) {
+                  final curved = CurvedAnimation(
+                    parent: animation,
+                    curve: Curves.easeOutCubic,
+                    reverseCurve: Curves.easeInCubic,
+                  );
+                  return FadeTransition(
+                    opacity: curved,
+                    child: ScaleTransition(
+                      scale: Tween<double>(begin: 1.04, end: 1).animate(curved),
+                      child: child,
+                    ),
+                  );
+                },
+                child: current != null
+                    ? Image.memory(
+                        current,
+                        key: ValueKey<int>(current.hashCode),
+                        fit: BoxFit.cover,
+                        width: size,
+                        height: size,
+                        gaplessPlayback: true,
+                        filterQuality: FilterQuality.medium,
+                        cacheWidth: cacheW,
+                      )
+                    : (!showBlur
+                        ? KeyedSubtree(
+                            key: const ValueKey('empty'),
+                            child: Center(
+                              child: Icon(
+                                Icons.music_note_rounded,
+                                color: Colors.white38,
+                                size: noteSize,
+                              ),
+                            ),
+                          )
+                        : const SizedBox.shrink(key: ValueKey('waiting'))),
+              ),
               if (showBadge && badge.isNotEmpty)
                 Positioned(
                   right: pad,

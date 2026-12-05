@@ -8,7 +8,7 @@ import '../l10n/app_strings.dart';
 import '../services/player_controller.dart';
 import '../theme/app_theme.dart';
 import 'cover_placeholder.dart';
-import 'odometer_text.dart';
+import 'odometer_marquee.dart';
 import 'player_route.dart';
 
 class MiniPlayer extends StatelessWidget {
@@ -73,22 +73,26 @@ class MiniPlayer extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.start,
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      OdometerText(
+                      OdometerMarquee(
                         text: title,
-                        maxLines: 1,
+                        height: 20,
                         textAlign: TextAlign.start,
                         style: Theme.of(context)
                             .textTheme
                             .titleSmall
-                            ?.copyWith(fontWeight: FontWeight.w700),
+                            ?.copyWith(
+                              fontWeight: FontWeight.w700,
+                              height: 1.15,
+                            ),
                       ),
                       const SizedBox(height: 2),
-                      OdometerText(
+                      OdometerMarquee(
                         text: artist,
-                        maxLines: 1,
+                        height: 18,
                         textAlign: TextAlign.start,
                         style: Theme.of(context).textTheme.bodySmall?.copyWith(
                               color: scheme.onSurfaceVariant,
+                              height: 1.15,
                             ),
                       ),
                     ],

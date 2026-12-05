@@ -57,7 +57,9 @@ class ModuleLiveEngine {
     final source = await player.openPcmStream(
       format,
       play: play,
-      maxBuffered: const Duration(seconds: 14),
+      // Large buffers made the scrubber sit mid-track (mpv PCM clock).
+      maxBuffered: const Duration(milliseconds: 280),
+      lowLatency: true,
       extras: extras,
     );
 
