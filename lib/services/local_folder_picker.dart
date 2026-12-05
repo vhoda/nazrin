@@ -6,6 +6,7 @@ import 'package:saf/saf.dart';
 
 import '../data/server_repository.dart';
 import '../models/server_config.dart';
+import 'ios_local_folder.dart';
 
 /// Picks a device folder (Files / On My iPhone / Android SAF) and saves it
 /// as a [ServerProtocol.local] library entry.
@@ -18,12 +19,19 @@ class LocalFolderPicker {
   Future<ServerConfig?> pickAndSave({ServerConfig? existing}) async {
     late final String root;
     late final String displayName;
+    var bookmark = '';
 
     if (Platform.isAndroid) {
       final dir = await Saf().pickDirectory(persistablePermission: true);
       if (dir == null) return null;
       root = dir.uri;
       displayName = dir.name.trim().isEmpty ? 'Local' : dir.name.trim();
+    } else if (Platform.isIOS) {
+      final picked = await IosLocalFolder.pickDirectory();
+      if (picked == null) return null;
+      root = picked.path;
+      displayName = picked.name;
+      bookmark = picked.bookmark;
     } else {
       final uri = await FilePicker.pickDirectory(dialogTitle: 'Nazrin');
       if (uri == null) return null;
@@ -52,7 +60,8 @@ class LocalFolderPicker {
       host: cleaned,
       port: 0,
       username: '',
-      password: '',
+      // iOS: security-scoped bookmark lives in the credentials slot.
+      password: bookmark,
       share: null,
       initialPath: '',
     );

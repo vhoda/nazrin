@@ -91,6 +91,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
         _entries = await state.local.listDirectory(
           rootPath: widget.server.localRootPath,
           path: widget.path,
+          server: widget.server,
         );
       } else if (widget.server.isSmb && (_share == null || _share!.isEmpty)) {
         _shares = await state.smb.listShares(

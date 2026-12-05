@@ -10,6 +10,7 @@ import '../models/server_config.dart';
 import '../models/track_item.dart';
 import 'audio_extensions.dart';
 import 'ftp_browser_service.dart';
+import 'local_access.dart';
 import 'local_browser_service.dart';
 
 /// Downloads upcoming tracks locally. Modules stay as original files (no WAV).
@@ -127,6 +128,7 @@ class QueuePrefetchService {
   }
 
   Future<File> _ensureLocalFile(TrackItem track) async {
+    await LocalAccess.ensureForServerId(track.serverId);
     if (isContentUri(track.path)) {
       if (!Platform.isAndroid) {
         throw StateError('URI content:// solo en Android');

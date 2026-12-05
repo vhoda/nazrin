@@ -73,7 +73,7 @@ class AppState extends ChangeNotifier {
 
   Future<void> testServer(ServerConfig server, String password) async {
     if (server.isLocal) {
-      await _local.testFolder(server.localRootPath);
+      await _local.testFolder(server.localRootPath, server: server);
       return;
     }
     if (server.isSmb) {

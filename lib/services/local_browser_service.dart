@@ -4,13 +4,20 @@ import 'package:path/path.dart' as p;
 import 'package:saf/saf.dart';
 
 import '../models/remote_entry.dart';
+import '../models/server_config.dart';
 import 'audio_extensions.dart';
+import 'local_access.dart';
 
 bool isContentUri(String path) => path.startsWith('content://');
 
 /// Browses folders on device storage (Files / On My iPhone / Android SAF).
 class LocalBrowserService {
-  Future<void> testFolder(String path) async {
+  Future<void> testFolder(String path, {ServerConfig? server}) async {
+    if (server != null) {
+      await LocalAccess.ensureForLibrary(server);
+    } else {
+      await LocalAccess.ensureForPath(path);
+    }
     if (isContentUri(path)) {
       if (!Platform.isAndroid) {
         throw StateError('URI content:// solo en Android');
@@ -27,7 +34,13 @@ class LocalBrowserService {
   Future<List<RemoteEntry>> listDirectory({
     required String rootPath,
     String path = '',
+    ServerConfig? server,
   }) async {
+    if (server != null) {
+      await LocalAccess.ensureForLibrary(server);
+    } else {
+      await LocalAccess.ensureForPath(path.trim().isEmpty ? rootPath : path);
+    }
     final target = path.trim().isEmpty ? rootPath : path;
     if (isContentUri(rootPath) || isContentUri(target)) {
       return _listSaf(target);
