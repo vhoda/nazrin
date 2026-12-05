@@ -146,8 +146,8 @@ class ModuleLiveSession {
     required this.stagingIn,
     required this.decodeDone,
     required this.seekOffset,
-    required bool Function() isDecodeFailed,
-  }) : _isDecodeFailed = isDecodeFailed;
+    required this.isDecodeFailed,
+  });
 
   final PcmSource source;
   final FFmpegSession session;
@@ -155,7 +155,7 @@ class ModuleLiveSession {
   final File stagingIn;
   final Completer<void> decodeDone;
   Duration seekOffset;
-  final bool Function() _isDecodeFailed;
+  final bool Function() isDecodeFailed;
 
   bool _stopped = false;
   int readOffset = 0;
@@ -200,7 +200,7 @@ class ModuleLiveSession {
       }
       if (_stopped) return;
       await flushAvailable();
-      if (_isDecodeFailed()) {
+      if (isDecodeFailed()) {
         try {
           source.abort();
         } catch (_) {}
