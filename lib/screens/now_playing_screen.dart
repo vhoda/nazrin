@@ -163,14 +163,8 @@ class NowPlayingScreen extends StatelessWidget {
                               pcm: player.pcmStream!,
                               size: coverSize,
                               borderRadius: 28,
-                              moduleMode: player.isCurrentModule,
-                              channelCount: player.moduleChannelCount,
-                              moduleScopes: player.moduleChannelScopes,
-                              latestScopes: player.latestModuleScopes,
-                              mutedChannels: player.moduleMutedChannels,
-                              onToggleMute: player.isCurrentModule
-                                  ? player.toggleModuleChannelMute
-                                  : null,
+                              // Modules too: master stereo scope (not per-channel).
+                              moduleMode: false,
                             )
                           : Hero(
                               tag: 'nazrin-cover',
@@ -184,10 +178,12 @@ class NowPlayingScreen extends StatelessWidget {
                                 size: coverSize,
                                 borderRadius: 28,
                                 fallbackColor: AppTheme.missingCover,
-                                formatBadge:
-                                    (hasCover && !player.isCurrentModule)
-                                        ? null
-                                        : player.formatBadge,
+                                // Never flash the format pill over blur while loading.
+                                formatBadge: (!player.isCurrentModule &&
+                                        !hasCover &&
+                                        player.previousCoverBytes == null)
+                                    ? player.formatBadge
+                                    : null,
                                 allowPreviousBlur: !player.isCurrentModule,
                               ),
                             ),

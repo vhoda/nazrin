@@ -55,11 +55,14 @@ class MiniPlayer extends StatelessWidget {
                             : player.previousCoverBytes,
                         size: 48,
                         fallbackColor: AppTheme.missingCover,
-                        formatBadge: (player.isCurrentModule ||
-                                player.coverBytes == null ||
-                                player.coverBytes!.isEmpty)
+                        formatBadge: (!player.isCurrentModule &&
+                                (player.coverBytes == null ||
+                                    player.coverBytes!.isEmpty) &&
+                                player.previousCoverBytes == null)
                             ? player.formatBadge
-                            : null,
+                            : (player.isCurrentModule
+                                ? player.formatBadge
+                                : null),
                         allowPreviousBlur: !player.isCurrentModule,
                       ),
                     ),

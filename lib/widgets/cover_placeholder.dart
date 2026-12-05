@@ -37,7 +37,9 @@ class CoverArtView extends StatelessWidget {
     final current = asBytes(bytes);
     final previous =
         allowPreviousBlur ? asBytes(previousBytes) : null;
+    // Pill only when there is truly no art (not during blur transition).
     final showBadge = current == null &&
+        previous == null &&
         (formatBadge != null && formatBadge!.trim().isNotEmpty);
     final badge = _normalizeBadge(formatBadge);
     final showBlur = previous != null;

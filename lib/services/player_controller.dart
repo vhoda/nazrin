@@ -88,6 +88,9 @@ class PlayerController extends ChangeNotifier {
   Duration? _moduleDuration;
   int moduleChannelCount = 2;
   VoidCallback? _moduleSettingsListener;
+  /// Coalesce rapid next/prev (SMB) onto the latest index.
+  int? _pendingSkipIndex;
+  bool _skipFlight = false;
 
   TrackItem? get current =>
       index >= 0 && index < queue.length ? queue[index] : null;
@@ -520,7 +523,7 @@ class PlayerController extends ChangeNotifier {
 
     try {
       await _stopLiveModule();
-      if (gen != _playGeneration) return;
+      if (_skipSuperseded(startIndex, gen)) return;
 
       final track = queue[index];
       if (needsWavTranscode(track.path)) {
@@ -533,12 +536,13 @@ class PlayerController extends ChangeNotifier {
         );
       } else {
         final currentMedia = await _mediaFor(track);
-        if (gen != _playGeneration) return;
+        if (_skipSuperseded(startIndex, gen)) return;
         await _player!.open(currentMedia, play: play);
-        if (gen != _playGeneration) return;
+        if (_skipSuperseded(startIndex, gen)) return;
         unawaited(_ensurePlaylistAhead(gen));
       }
 
+      if (_skipSuperseded(startIndex, gen)) return;
       switchingTrack = false;
       buffering = false;
       notifyListeners();
@@ -608,7 +612,9 @@ class PlayerController extends ChangeNotifier {
     final probe = await ModuleProbe.probe(local);
     if (gen != _playGeneration) return;
     moduleChannelCount = probe.channelCount;
-    if (probe.duration > Duration.zero) {
+    // Probe duration is a fallback only; OpenMPT overwrites with its clock.
+    if (probe.duration > Duration.zero &&
+        !(isModuleFile(track.path) && !isChipFile(track.path))) {
       _moduleDuration = probe.duration;
       duration = probe.duration;
     }
@@ -789,12 +795,18 @@ class PlayerController extends ChangeNotifier {
       }
 
       // Never insert(0): that shifts mpv indices and desyncs titles.
-      for (var step = 1; step <= 3; step++) {
+      for (var step = 1; step <= 4; step++) {
         if (gen != _playGeneration) return;
         final next = index + step;
         if (next >= queue.length) break;
         final track = queue[next];
         if (loadedPaths.contains(track.path)) continue;
+        // Kick download without waiting so add() can use stream URL now.
+        unawaited(() async {
+          try {
+            await _prefetch.ensureLocal(track);
+          } catch (_) {}
+        }());
         final media = await _mediaFor(track);
         if (gen != _playGeneration) return;
         await _player!.add(media);
@@ -896,7 +908,8 @@ class PlayerController extends ChangeNotifier {
     return _prefetch.prefetchUpcoming(
       queue: queue,
       currentIndex: index,
-      count: 2,
+      // More ahead on network so rapid next has local files ready.
+      count: 4,
     );
   }
 
@@ -911,29 +924,11 @@ class PlayerController extends ChangeNotifier {
 
   Future<void> seek(Duration value) async {
     final track = current;
-    final openmpt = _openmpt;
-    // Live OpenMPT seek: jump the module playhead — no engine restart.
-    if (openmpt != null && track != null) {
-      if (_liveSeeking) return;
-      var target = value < Duration.zero ? Duration.zero : value;
-      final cap = _moduleDuration ?? duration;
-      if (cap > Duration.zero) {
-        final maxSeek = cap - const Duration(milliseconds: 80);
-        if (target > maxSeek) {
-          target = maxSeek < Duration.zero ? Duration.zero : maxSeek;
-        }
-      }
-      _liveSeeking = true;
-      position = target;
-      notifyListeners();
-      openmpt.seekTo(target);
-      _liveSeeking = false;
-      notifyListeners();
-      return;
-    }
-
-    final isLive = _liveModule != null;
-    if (isLive && track != null && needsWavTranscode(track.path)) {
+    // Modules / chip: rebuild at target — live setPosition alone left the
+    // scrubber dead (PCM + UI clock out of sync).
+    if (track != null &&
+        needsWavTranscode(track.path) &&
+        (_openmpt != null || _liveModule != null)) {
       if (_liveSeeking) return;
       var target = value < Duration.zero ? Duration.zero : value;
       final cap = _moduleDuration ?? duration;
@@ -953,6 +948,8 @@ class PlayerController extends ChangeNotifier {
       await _stopLiveModule();
       if (gen != _playGeneration) {
         _liveSeeking = false;
+        switchingTrack = false;
+        buffering = false;
         return;
       }
       try {
@@ -962,6 +959,10 @@ class PlayerController extends ChangeNotifier {
           startAt: target,
           gen: gen,
         );
+        if (gen != _playGeneration) {
+          _liveSeeking = false;
+          return;
+        }
         position = target;
         switchingTrack = false;
         buffering = false;
@@ -985,40 +986,74 @@ class PlayerController extends ChangeNotifier {
     if (from < 0 || to < 0 || from >= queue.length || to >= queue.length) {
       return true;
     }
-    // Module WAV decode + short mpv windows race when skipping fast.
-    return needsWavTranscode(queue[from].path) ||
-        needsWavTranscode(queue[to].path);
+    if (needsWavTranscode(queue[from].path) ||
+        needsWavTranscode(queue[to].path)) {
+      return true;
+    }
+    // SMB/FTP: mpv playlist next often stalls; hard open + skip coalesce.
+    final proto = queue[to].protocol;
+    return proto == ServerProtocol.smb || proto == ServerProtocol.ftp;
+  }
+
+  bool _skipSuperseded(int startIndex, int gen) {
+    if (gen != _playGeneration) return true;
+    final pending = _pendingSkipIndex;
+    return pending != null && pending != startIndex;
+  }
+
+  Future<void> _skipTo(int target) async {
+    if (queue.isEmpty || target < 0 || target >= queue.length) return;
+    _pendingSkipIndex = target;
+    index = target;
+    lastPlayed = queue[target];
+    switchingTrack = true;
+    notifyListeners();
+    if (_skipFlight) return;
+    _skipFlight = true;
+    _navToken++;
+    try {
+      while (_pendingSkipIndex != null) {
+        final go = _pendingSkipIndex!;
+        _pendingSkipIndex = null;
+        _commitHistory();
+        await playTracks(queue, startIndex: go);
+      }
+    } finally {
+      _skipFlight = false;
+    }
   }
 
   Future<void> next() async {
     if (queue.isEmpty || index < 0) return;
-    final target = index + 1;
+    final base = _pendingSkipIndex ?? index;
+    final target = base + 1;
     if (target >= queue.length) {
       switchingTrack = false;
       notifyListeners();
+      return;
+    }
+    if (_needsHardSkip(index, target)) {
+      await _skipTo(target);
       return;
     }
     final token = ++_navToken;
     _commitHistory();
     switchingTrack = true;
     notifyListeners();
-    if (_needsHardSkip(index, target)) {
-      await playTracks(queue, startIndex: target);
-      return;
-    }
     final moved = await _player?.next(force: true) ?? false;
     if (token != _navToken) return;
     if (!moved) {
-      await playTracks(queue, startIndex: target);
+      await _skipTo(target);
     } else {
       unawaited(_ensurePlaylistAhead(_playGeneration));
+      unawaited(_prefetchAround());
     }
   }
 
   Future<void> previous() async {
     if (queue.isEmpty || index < 0) return;
-    final target = index - 1;
-    // Only restart current when there is no previous track.
+    final base = _pendingSkipIndex ?? index;
+    final target = base - 1;
     if (target < 0) {
       if (position > const Duration(seconds: 2)) {
         await seek(Duration.zero);
@@ -1027,18 +1062,18 @@ class PlayerController extends ChangeNotifier {
       notifyListeners();
       return;
     }
+    if (_needsHardSkip(index, target)) {
+      await _skipTo(target);
+      return;
+    }
     final token = ++_navToken;
     _commitHistory();
     switchingTrack = true;
     notifyListeners();
-    if (_needsHardSkip(index, target)) {
-      await playTracks(queue, startIndex: target);
-      return;
-    }
     final moved = await _player?.previous(force: true) ?? false;
     if (token != _navToken) return;
     if (!moved) {
-      await playTracks(queue, startIndex: target);
+      await _skipTo(target);
     }
   }
 
