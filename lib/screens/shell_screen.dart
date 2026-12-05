@@ -53,9 +53,9 @@ class _ShellScreenState extends State<ShellScreen> with WidgetsBindingObserver {
   int _index = 0;
   bool _restoredFooter = false;
   bool _openingNowPlaying = false;
+  AppLifecycleState? _lastLifecycle;
   final _homeNavKey = GlobalKey<NavigatorState>();
   final _serversNavKey = GlobalKey<NavigatorState>();
-  final _rootNavKey = GlobalKey<NavigatorState>();
 
   @override
   void initState() {
@@ -80,33 +80,31 @@ class _ShellScreenState extends State<ShellScreen> with WidgetsBindingObserver {
     if (state == AppLifecycleState.resumed) {
       player.onAppResumed();
       unawaited(player.refreshCovers());
+      unawaited(player.flushPendingScrobbles());
       _openNowPlayingIfNeeded();
     }
     _lastLifecycle = state;
   }
 
-  AppLifecycleState? _lastLifecycle;
-
   void _openNowPlayingIfNeeded() {
     if (_openingNowPlaying || !mounted) return;
     final player = context.read<PlayerController>();
-    // Lock screen / Dynamic Island tap brings the app up from
-    // paused/inactive — open the player instead of bare Home.
     final fromBackground = _lastLifecycle == AppLifecycleState.paused ||
         _lastLifecycle == AppLifecycleState.inactive ||
         _lastLifecycle == AppLifecycleState.hidden;
     if (!fromBackground || player.footerTrack == null) return;
-    final nav = _rootNavKey.currentState;
-    if (nav == null || nav.canPop()) return;
+    // Already on Now Playing (root navigator).
+    final root = Navigator.of(context, rootNavigator: true);
+    if (root.canPop()) return;
     _openingNowPlaying = true;
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted) {
         _openingNowPlaying = false;
         return;
       }
-      final shellCtx = _rootNavKey.currentContext;
-      if (shellCtx != null && player.footerTrack != null && !(nav.canPop())) {
-        await openNowPlaying(shellCtx);
+      if (player.footerTrack != null &&
+          !Navigator.of(context, rootNavigator: true).canPop()) {
+        await openNowPlaying(context);
       }
       _openingNowPlaying = false;
     });
@@ -118,7 +116,6 @@ class _ShellScreenState extends State<ShellScreen> with WidgetsBindingObserver {
     if (state.loading) return;
     _restoredFooter = true;
     final player = context.read<PlayerController>();
-    // Cold start / return to app: restore queue silently — never auto-play.
     await player.restoreSession(autoplay: false);
     if (player.footerTrack != null) return;
 
@@ -175,7 +172,6 @@ class _ShellScreenState extends State<ShellScreen> with WidgetsBindingObserver {
 
   void _onTabSelected(int value) {
     if (value == _index) {
-      // Re-tap active tab → pop that stack to its root (Home / Library).
       final nav = switch (value) {
         0 => _homeNavKey.currentState,
         1 => _serversNavKey.currentState,
@@ -222,39 +218,35 @@ class _ShellScreenState extends State<ShellScreen> with WidgetsBindingObserver {
           if (didPop) return;
           await _onWillPop();
         },
-        child: Navigator(
-          key: _rootNavKey,
-          onGenerateRoute: (_) => MaterialPageRoute(
-            builder: (_) => Scaffold(
-              body: IndexedStack(index: _index, children: pages),
-              bottomNavigationBar: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  const MiniPlayer(),
-                  NavigationBar(
-                    selectedIndex: _index,
-                    onDestinationSelected: _onTabSelected,
-                    destinations: [
-                      NavigationDestination(
-                        icon: const Icon(Icons.home_outlined),
-                        selectedIcon: const Icon(Icons.home_rounded),
-                        label: s.home,
-                      ),
-                      NavigationDestination(
-                        icon: const Icon(Icons.library_music_outlined),
-                        selectedIcon: const Icon(Icons.library_music_rounded),
-                        label: s.libraries,
-                      ),
-                      NavigationDestination(
-                        icon: const Icon(Icons.tune_outlined),
-                        selectedIcon: const Icon(Icons.tune_rounded),
-                        label: s.settings,
-                      ),
-                    ],
+        // Flat shell under MaterialApp so footer→Now Playing Hero works again.
+        child: Scaffold(
+          body: IndexedStack(index: _index, children: pages),
+          bottomNavigationBar: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const MiniPlayer(),
+              NavigationBar(
+                selectedIndex: _index,
+                onDestinationSelected: _onTabSelected,
+                destinations: [
+                  NavigationDestination(
+                    icon: const Icon(Icons.home_outlined),
+                    selectedIcon: const Icon(Icons.home_rounded),
+                    label: s.home,
+                  ),
+                  NavigationDestination(
+                    icon: const Icon(Icons.library_music_outlined),
+                    selectedIcon: const Icon(Icons.library_music_rounded),
+                    label: s.libraries,
+                  ),
+                  NavigationDestination(
+                    icon: const Icon(Icons.tune_outlined),
+                    selectedIcon: const Icon(Icons.tune_rounded),
+                    label: s.settings,
                   ),
                 ],
               ),
-            ),
+            ],
           ),
         ),
       ),

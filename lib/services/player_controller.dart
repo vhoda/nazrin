@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -402,10 +403,11 @@ class PlayerController extends ChangeNotifier {
       _player!.stream.eofReached.listen((eof) {
         if (!eof || _advancingTrack) return;
         if (_openmpt != null || _liveModule != null) return;
-        // Backup when completed is missed in background (locked phone).
-        final items = _player?.state.playback.playlist.items ?? const [];
-        if (items.length > 1) return;
-        unawaited(_onNormalTrackCompleted());
+        // Auto-advance with next queued (lock screen / background): eof fires
+        // per file even when playlist.length > 1. Always scrobble the session
+        // that just ended — do not wait for completed (last item only).
+        _commitHistory();
+        if (current != null) _beginListenSession();
       }),
       _player!.stream.loop.listen((value) {
         if (loop != value) {
@@ -957,6 +959,8 @@ class PlayerController extends ChangeNotifier {
   void _onPlaylistChanged(Playlist playlist) {
     final newIndex = _queueIndexForMedia(playlist.current);
     if (newIndex != null && newIndex != index) {
+      // Playlist auto-advance (incl. lock screen). Snapshot commit — eof may
+      // have already flushed; empty second commit is a no-op (<5s).
       _commitHistory();
       final fromTrack = current;
       index = newIndex;
@@ -1576,8 +1580,14 @@ class PlayerController extends ChangeNotifier {
   DateTime? _listenStartedAt;
   Duration _listenAccumulated = Duration.zero;
   DateTime? _listenRunningSince;
+  TrackItem? _listenTrack;
+  String? _listenTitle;
+  String? _listenArtist;
+  String? _listenAlbum;
+  int? _listenDurationMs;
   Timer? _longPauseCommit;
   static const _longPauseBeforeScrobble = Duration(seconds: 30);
+  static const _pendingScrobbleFile = 'nazrin_pending_scrobbles_v1.json';
 
   void _beginListenSession() {
     _longPauseCommit?.cancel();
@@ -1585,6 +1595,13 @@ class PlayerController extends ChangeNotifier {
     _listenAccumulated = Duration.zero;
     _listenRunningSince = null;
     _listenStartedAt = DateTime.now();
+    final track = current;
+    _listenTrack = track;
+    _listenTitle = displayTitle.isEmpty ? track?.title : displayTitle;
+    _listenArtist = displayArtist.isEmpty ? track?.artist : displayArtist;
+    _listenAlbum = displayAlbum.isEmpty ? track?.album : displayAlbum;
+    _listenDurationMs =
+        duration > Duration.zero ? duration.inMilliseconds : null;
     // Arm immediately when audio is already flowing (auto-advance / lock
     // screen). Waiting only for playWhenReady misses background advances.
     if (playing && !buffering) {
@@ -1604,9 +1621,12 @@ class PlayerController extends ChangeNotifier {
   }
 
   void onAppResumed() {
+    _listenFlushWallClock();
     if (playing && !buffering && _listenStartedAt != null) {
-      _listenRunningSince ??= DateTime.now();
+      _listenRunningSince = DateTime.now();
     }
+    // Retry POSTs that failed while suspended.
+    unawaited(flushPendingScrobbles());
   }
 
   void _listenFlushWallClock() {
@@ -1649,25 +1669,42 @@ class PlayerController extends ChangeNotifier {
   }
 
   void _commitHistory() {
-    final track = current;
+    final track = _listenTrack ?? current;
     if (track == null) return;
     _longPauseCommit?.cancel();
     _listenFlushWallClock();
     final listenedMs = _listenAccumulated.inMilliseconds;
     final started = _listenStartedAt ?? DateTime.now();
-    final progressMs = position.inMilliseconds;
+    // Prefer session duration; fall back to live position if still on same track.
+    final progressMs = (_listenTrack != null &&
+            current != null &&
+            current!.path == _listenTrack!.path)
+        ? position.inMilliseconds
+        : (_listenDurationMs ?? position.inMilliseconds);
+    final title = (_listenTitle != null && _listenTitle!.isNotEmpty)
+        ? _listenTitle!
+        : (displayTitle.isEmpty ? track.title : displayTitle);
+    final artist = _listenArtist;
+    final album = _listenAlbum;
+    final durationMs = _listenDurationMs ??
+        (duration > Duration.zero ? duration.inMilliseconds : null);
     // Reset before async work so we never double-post the same session.
     _listenAccumulated = Duration.zero;
     _listenRunningSince = null;
     _listenStartedAt = null;
+    _listenTrack = null;
+    _listenTitle = null;
+    _listenArtist = null;
+    _listenAlbum = null;
+    _listenDurationMs = null;
     if (listenedMs < 5000) return;
 
     final event = PlaybackEvent(
       serverId: track.serverId,
       trackPath: track.path,
-      title: displayTitle.isEmpty ? track.title : displayTitle,
-      artist: displayArtist.isEmpty ? track.artist : displayArtist,
-      album: displayAlbum.isEmpty ? track.album : displayAlbum,
+      title: title,
+      artist: artist,
+      album: album,
       listenedMs: listenedMs,
       playedAt: started,
     );
@@ -1675,25 +1712,29 @@ class PlayerController extends ChangeNotifier {
     unawaited(
       _scrobbleRemote(
         track: track.copyWith(
-          title: event.title,
-          artist: event.artist,
-          album: event.album,
+          title: title,
+          artist: artist,
+          album: album,
         ),
         listenedMs: listenedMs,
         progressMs: progressMs < 0 ? 0 : progressMs,
         playedAt: started,
-        durationMs: duration > Duration.zero ? duration.inMilliseconds : null,
+        durationMs: durationMs,
+        clientEventId: _uuid.v4(),
       ),
     );
   }
 
-  /// POST /v1/plays once per listen session (Basic auth).
+  /// POST /v1/plays once per listen session (Basic auth). Retries later if
+  /// the request fails while the app is backgrounded.
   Future<void> _scrobbleRemote({
     required TrackItem track,
     required int listenedMs,
     required int progressMs,
     required DateTime playedAt,
     int? durationMs,
+    required String clientEventId,
+    bool enqueueOnFailure = true,
   }) async {
     try {
       ServerConfig? sink;
@@ -1734,7 +1775,7 @@ class PlayerController extends ChangeNotifier {
       await _uriBuilder.https.postPlay(
         server: sink,
         password: password,
-        clientEventId: _uuid.v4(),
+        clientEventId: clientEventId,
         deviceId: deviceId,
         track: track,
         listenedMs: listenedMs,
@@ -1747,9 +1788,119 @@ class PlayerController extends ChangeNotifier {
         source: track.protocol == ServerProtocol.local ? 'local_folder' : 'folder',
         durationMs: durationMs,
       );
-    } catch (_) {
-      // Local history already saved; remote is best-effort.
+    } catch (error) {
+      if (!enqueueOnFailure) rethrow;
+      await _enqueuePendingScrobble({
+        'client_event_id': clientEventId,
+        'server_id': track.serverId,
+        'protocol': track.protocol.name,
+        'path': track.path,
+        'title': track.title,
+        'artist': track.artist,
+        'album': track.album,
+        'share': track.share,
+        'listened_ms': listenedMs,
+        'progress_ms': progressMs,
+        'played_at': playedAt.toUtc().toIso8601String(),
+        'duration_ms': durationMs,
+      });
     }
+  }
+
+  Future<File> _pendingScrobbleStore() async {
+    final dir = await getApplicationSupportDirectory();
+    return File('${dir.path}/$_pendingScrobbleFile');
+  }
+
+  Future<void> _enqueuePendingScrobble(Map<String, Object?> row) async {
+    try {
+      final file = await _pendingScrobbleStore();
+      var list = <Map<String, Object?>>[];
+      if (await file.exists()) {
+        final raw = await file.readAsString();
+        final decoded = _decodePendingList(raw);
+        if (decoded != null) list = decoded;
+      }
+      list.add(row);
+      if (list.length > 40) list = list.sublist(list.length - 40);
+      await file.writeAsString(jsonEncode(list), flush: true);
+    } catch (_) {}
+  }
+
+  List<Map<String, Object?>>? _decodePendingList(String raw) {
+    try {
+      if (raw.trim().isEmpty) return null;
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return null;
+      return [
+        for (final e in decoded)
+          if (e is Map) Map<String, Object?>.from(e),
+      ];
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Flush scrobbles that failed while locked / backgrounded.
+  Future<void> flushPendingScrobbles() async {
+    try {
+      final file = await _pendingScrobbleStore();
+      if (!await file.exists()) return;
+      final raw = await file.readAsString();
+      final list = _decodePendingList(raw);
+      if (list == null || list.isEmpty) {
+        try {
+          await file.delete();
+        } catch (_) {}
+        return;
+      }
+      final remaining = <Map<String, Object?>>[];
+      for (final row in list) {
+        final path = row['path']?.toString();
+        final serverId = row['server_id']?.toString();
+        if (path == null || serverId == null) continue;
+        final protocolName = row['protocol']?.toString() ?? 'https';
+        final protocol = ServerProtocol.values.firstWhere(
+          (p) => p.name == protocolName,
+          orElse: () => ServerProtocol.https,
+        );
+        final listenedMs = (row['listened_ms'] as num?)?.toInt() ?? 0;
+        final progressMs = (row['progress_ms'] as num?)?.toInt() ?? 0;
+        final playedAt = DateTime.tryParse(row['played_at']?.toString() ?? '') ??
+            DateTime.now().toUtc();
+        final clientEventId =
+            row['client_event_id']?.toString() ?? _uuid.v4();
+        try {
+          await _scrobbleRemote(
+            track: TrackItem(
+              id: 'pending-$clientEventId',
+              serverId: serverId,
+              protocol: protocol,
+              title: row['title']?.toString() ?? fileNameOf(path),
+              path: path,
+              artist: row['artist']?.toString(),
+              album: row['album']?.toString(),
+              share: row['share']?.toString(),
+            ),
+            listenedMs: listenedMs,
+            progressMs: progressMs,
+            playedAt: playedAt,
+            durationMs: (row['duration_ms'] as num?)?.toInt(),
+            clientEventId: clientEventId,
+            enqueueOnFailure: false,
+          );
+        } catch (_) {
+          remaining.add(row);
+        }
+      }
+      if (remaining.isEmpty) {
+        try {
+          await file.delete();
+        } catch (_) {}
+      } else {
+        await file.writeAsString(jsonEncode(remaining), flush: true);
+      }
+    } catch (_) {}
   }
 
   @override
