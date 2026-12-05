@@ -127,7 +127,12 @@ class OpenmptBindings {
       getChannelVuMono != null || getChannelVuLeft != null;
 
   void _bind() {
-    createFromMemory2 = _lookupFn<
+    // lookupFunction needs concrete native types (no generic helpers).
+    final createSym = _sym(
+      'nazrin_openmpt_module_create_from_memory2',
+      'openmpt_module_create_from_memory2',
+    );
+    createFromMemory2 = _lib.lookupFunction<
         Pointer<Void> Function(
           Pointer<Void>,
           IntPtr,
@@ -149,78 +154,89 @@ class OpenmptBindings {
           Pointer<Int32>,
           Pointer<Pointer<Utf8>>,
           Pointer<Void>,
-        )>(
-      'nazrin_openmpt_module_create_from_memory2',
-      'openmpt_module_create_from_memory2',
+        )>(createSym);
+
+    destroy = _lib.lookupFunction<Void Function(Pointer<Void>),
+        void Function(Pointer<Void>)>(
+      _sym('nazrin_openmpt_module_destroy', 'openmpt_module_destroy'),
     );
 
-    destroy = _lookupFn<Void Function(Pointer<Void>), void Function(Pointer<Void>)>(
-      'nazrin_openmpt_module_destroy',
-      'openmpt_module_destroy',
-    );
-
-    setRenderParam = _lookupFn<
+    setRenderParam = _lib.lookupFunction<
         Int32 Function(Pointer<Void>, Int32, Int32),
         int Function(Pointer<Void>, int, int)>(
-      'nazrin_openmpt_module_set_render_param',
-      'openmpt_module_set_render_param',
+      _sym(
+        'nazrin_openmpt_module_set_render_param',
+        'openmpt_module_set_render_param',
+      ),
     );
 
-    getDurationSeconds = _lookupFn<Double Function(Pointer<Void>),
+    getDurationSeconds = _lib.lookupFunction<Double Function(Pointer<Void>),
         double Function(Pointer<Void>)>(
-      'nazrin_openmpt_module_get_duration_seconds',
-      'openmpt_module_get_duration_seconds',
+      _sym(
+        'nazrin_openmpt_module_get_duration_seconds',
+        'openmpt_module_get_duration_seconds',
+      ),
     );
 
-    getPositionSeconds = _lookupFn<Double Function(Pointer<Void>),
+    getPositionSeconds = _lib.lookupFunction<Double Function(Pointer<Void>),
         double Function(Pointer<Void>)>(
-      'nazrin_openmpt_module_get_position_seconds',
-      'openmpt_module_get_position_seconds',
+      _sym(
+        'nazrin_openmpt_module_get_position_seconds',
+        'openmpt_module_get_position_seconds',
+      ),
     );
 
-    setPositionSeconds = _lookupFn<
+    setPositionSeconds = _lib.lookupFunction<
         Double Function(Pointer<Void>, Double),
         double Function(Pointer<Void>, double)>(
-      'nazrin_openmpt_module_set_position_seconds',
-      'openmpt_module_set_position_seconds',
+      _sym(
+        'nazrin_openmpt_module_set_position_seconds',
+        'openmpt_module_set_position_seconds',
+      ),
     );
 
-    readInterleavedFloatStereo = _lookupFn<
+    readInterleavedFloatStereo = _lib.lookupFunction<
         IntPtr Function(Pointer<Void>, Int32, IntPtr, Pointer<Float>),
         int Function(Pointer<Void>, int, int, Pointer<Float>)>(
-      'nazrin_openmpt_module_read_interleaved_float_stereo',
-      'openmpt_module_read_interleaved_float_stereo',
+      _sym(
+        'nazrin_openmpt_module_read_interleaved_float_stereo',
+        'openmpt_module_read_interleaved_float_stereo',
+      ),
     );
 
-    setRepeatCount = _tryLookupFn<
-        Int32 Function(Pointer<Void>, Int32),
-        int Function(Pointer<Void>, int)>(
+    setRepeatCount = _tryBind(
       'nazrin_openmpt_module_set_repeat_count',
       'openmpt_module_set_repeat_count',
+      (name) => _lib.lookupFunction<Int32 Function(Pointer<Void>, Int32),
+          int Function(Pointer<Void>, int)>(name),
     );
-    getNumChannels = _tryLookupFn<Int32 Function(Pointer<Void>),
-        int Function(Pointer<Void>)>(
+    getNumChannels = _tryBind(
       'nazrin_openmpt_module_get_num_channels',
       'openmpt_module_get_num_channels',
+      (name) => _lib.lookupFunction<Int32 Function(Pointer<Void>),
+          int Function(Pointer<Void>)>(name),
     );
-    getChannelVuMono = _tryLookupFn<Float Function(Pointer<Void>, Int32),
-        double Function(Pointer<Void>, int)>(
+    getChannelVuMono = _tryBind(
       'nazrin_openmpt_module_get_current_channel_vu_mono',
       'openmpt_module_get_current_channel_vu_mono',
+      (name) => _lib.lookupFunction<Float Function(Pointer<Void>, Int32),
+          double Function(Pointer<Void>, int)>(name),
     );
-    getChannelVuLeft = _tryLookupFn<Float Function(Pointer<Void>, Int32),
-        double Function(Pointer<Void>, int)>(
+    getChannelVuLeft = _tryBind(
       'nazrin_openmpt_module_get_current_channel_vu_left',
       'openmpt_module_get_current_channel_vu_left',
+      (name) => _lib.lookupFunction<Float Function(Pointer<Void>, Int32),
+          double Function(Pointer<Void>, int)>(name),
     );
-    getChannelVuRight = _tryLookupFn<Float Function(Pointer<Void>, Int32),
-        double Function(Pointer<Void>, int)>(
+    getChannelVuRight = _tryBind(
       'nazrin_openmpt_module_get_current_channel_vu_right',
       'openmpt_module_get_current_channel_vu_right',
+      (name) => _lib.lookupFunction<Float Function(Pointer<Void>, Int32),
+          double Function(Pointer<Void>, int)>(name),
     );
 
     try {
-      extCreateFromMemory = _lookupFn<
+      extCreateFromMemory = _lib.lookupFunction<
           Pointer<Void> Function(
             Pointer<Void>,
             IntPtr,
@@ -243,24 +259,32 @@ class OpenmptBindings {
             Pointer<Pointer<Utf8>>,
             Pointer<Void>,
           )>(
-        'nazrin_openmpt_module_ext_create_from_memory',
-        'openmpt_module_ext_create_from_memory',
+        _sym(
+          'nazrin_openmpt_module_ext_create_from_memory',
+          'openmpt_module_ext_create_from_memory',
+        ),
       );
-      extGetModule = _lookupFn<Pointer<Void> Function(Pointer<Void>),
+      extGetModule = _lib.lookupFunction<Pointer<Void> Function(Pointer<Void>),
           Pointer<Void> Function(Pointer<Void>)>(
-        'nazrin_openmpt_module_ext_get_module',
-        'openmpt_module_ext_get_module',
+        _sym(
+          'nazrin_openmpt_module_ext_get_module',
+          'openmpt_module_ext_get_module',
+        ),
       );
-      extDestroy = _lookupFn<Void Function(Pointer<Void>),
+      extDestroy = _lib.lookupFunction<Void Function(Pointer<Void>),
           void Function(Pointer<Void>)>(
-        'nazrin_openmpt_module_ext_destroy',
-        'openmpt_module_ext_destroy',
+        _sym(
+          'nazrin_openmpt_module_ext_destroy',
+          'openmpt_module_ext_destroy',
+        ),
       );
-      extGetInterface = _lookupFn<
+      extGetInterface = _lib.lookupFunction<
           Int32 Function(Pointer<Void>, Pointer<Utf8>, Pointer<Void>, IntPtr),
           int Function(Pointer<Void>, Pointer<Utf8>, Pointer<Void>, int)>(
-        'nazrin_openmpt_module_ext_get_interface',
-        'openmpt_module_ext_get_interface',
+        _sym(
+          'nazrin_openmpt_module_ext_get_interface',
+          'openmpt_module_ext_get_interface',
+        ),
       );
     } catch (_) {
       extCreateFromMemory = null;
@@ -270,29 +294,20 @@ class OpenmptBindings {
     }
   }
 
-  DartFn _lookupFn<NativeFn extends Function, DartFn extends Function>(
-    String primary,
-    String fallback,
-  ) {
+  String _sym(String primary, String fallback) {
     try {
-      return _lib.lookupFunction<NativeFn, DartFn>(primary);
+      _lib.lookup(primary);
+      return primary;
     } catch (_) {
-      return _lib.lookupFunction<NativeFn, DartFn>(fallback);
+      return fallback;
     }
   }
 
-  DartFn? _tryLookupFn<NativeFn extends Function, DartFn extends Function>(
-    String primary,
-    String fallback,
-  ) {
+  T? _tryBind<T>(String primary, String fallback, T Function(String name) bind) {
     try {
-      return _lib.lookupFunction<NativeFn, DartFn>(primary);
+      return bind(_sym(primary, fallback));
     } catch (_) {
-      try {
-        return _lib.lookupFunction<NativeFn, DartFn>(fallback);
-      } catch (_) {
-        return null;
-      }
+      return null;
     }
   }
 }
