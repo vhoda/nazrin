@@ -74,7 +74,9 @@ class ServersScreen extends StatelessWidget {
                       title: server.name,
                       subtitle: server.isLocal
                           ? '${server.protocol.label} · ${server.localRootPath}'
-                          : '${server.protocol.label} · ${server.host}:${server.port}',
+                          : server.isHttps
+                              ? '${server.protocol.label} · ${server.host}'
+                              : '${server.protocol.label} · ${server.host}:${server.port}',
                       leading: CircleAvatar(
                         backgroundColor: scheme.secondaryContainer,
                         child: Icon(
@@ -173,6 +175,7 @@ class ServersScreen extends StatelessWidget {
       ServerProtocol.sftp => Icons.terminal_rounded,
       ServerProtocol.ftps => Icons.lock_rounded,
       ServerProtocol.ftp => Icons.cloud_rounded,
+      ServerProtocol.https => Icons.cloud_done_rounded,
       ServerProtocol.local => Icons.folder_rounded,
     };
   }

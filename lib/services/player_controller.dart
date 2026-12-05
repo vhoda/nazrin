@@ -84,7 +84,7 @@ class PlayerController extends ChangeNotifier {
   CoverVisualMode coverVisualMode = CoverVisualMode.artwork;
   ModuleLiveSession? _liveModule;
   OpenmptEngine? _openmpt;
-  bool _advancingLive = false;
+  bool _advancingTrack = false;
   bool _liveSeeking = false;
   Duration? _moduleDuration;
   int moduleChannelCount = 2;
@@ -178,15 +178,15 @@ class PlayerController extends ChangeNotifier {
 
   void _startOpenmptUiTick() {
     _openmptUiTick?.cancel();
-    _openmptUiTick = Timer.periodic(const Duration(milliseconds: 200), (_) {
+    // ~4 Hz is enough for the scrubber; higher rates jank the whole UI.
+    _openmptUiTick = Timer.periodic(const Duration(milliseconds: 250), (_) {
       final eng = _openmpt;
       if (eng == null || _liveSeeking) return;
       final next = eng.position;
-      if (next != position) {
-        position = next;
-        _scheduleSessionPersist();
-        notifyListeners();
-      }
+      if ((next.inMilliseconds - position.inMilliseconds).abs() < 80) return;
+      position = next;
+      _scheduleSessionPersist();
+      notifyListeners();
     });
   }
 
@@ -252,10 +252,10 @@ class PlayerController extends ChangeNotifier {
         if (_liveSeeking) return;
         final live = _liveModule;
         final openmpt = _openmpt;
+        Duration next;
         if (openmpt != null) {
-          // Prefer libopenmpt playhead so Loop.file + restart-position
-          // wrap the scrubber correctly (mpv PCM time only grows).
-          position = openmpt.position;
+          // OpenMPT clock is driven by _openmptUiTick — skip mpv spam.
+          return;
         } else if (live != null) {
           final offset = live.seekOffset;
           final raw = offset + value;
@@ -264,15 +264,19 @@ class PlayerController extends ChangeNotifier {
               cap > Duration.zero &&
               live.songLoop &&
               raw > cap) {
-            position = Duration(
+            next = Duration(
               milliseconds: raw.inMilliseconds % cap.inMilliseconds,
             );
           } else {
-            position = raw;
+            next = raw;
           }
         } else {
-          position = value;
+          next = value;
         }
+        if ((next.inMilliseconds - position.inMilliseconds).abs() < 80) {
+          return;
+        }
+        position = next;
         _scheduleSessionPersist();
         notifyListeners();
       }),
@@ -309,15 +313,20 @@ class PlayerController extends ChangeNotifier {
         notifyListeners();
       }),
       _player!.stream.completed.listen((done) {
-        if (!done || _advancingLive) return;
+        if (!done || _advancingTrack) return;
         if (_openmpt != null) {
           if (_openmpt!.songLoop) return;
           unawaited(_onLiveModuleCompleted());
           return;
         }
-        if (_liveModule == null) return;
-        if (_liveModule!.songLoop) return;
-        unawaited(_onLiveModuleCompleted());
+        if (_liveModule != null) {
+          if (_liveModule!.songLoop) return;
+          unawaited(_onLiveModuleCompleted());
+          return;
+        }
+        // Normal files: single-item playlist — advance our queue ourselves
+        // so cover / title / artist refresh (mpv alone left the UI stuck).
+        unawaited(_onNormalTrackCompleted());
       }),
       _player!.stream.loop.listen((value) {
         if (loop != value) {
@@ -339,6 +348,7 @@ class PlayerController extends ChangeNotifier {
       }),
       _player!.stream.metadata.listen((value) {
         metadata = Map<String, String>.from(value);
+        _mergeMetadataIntoCurrentTrack();
         notifyListeners();
       }),
       _player!.stream.coverArt.listen((art) {
@@ -737,8 +747,8 @@ class PlayerController extends ChangeNotifier {
   }
 
   Future<void> _onLiveModuleCompleted() async {
-    if (_advancingLive || (_liveModule == null && _openmpt == null)) return;
-    _advancingLive = true;
+    if (_advancingTrack || (_liveModule == null && _openmpt == null)) return;
+    _advancingTrack = true;
     try {
       if (loop == Loop.file) {
         final track = current;
@@ -748,10 +758,58 @@ class PlayerController extends ChangeNotifier {
       }
       if (index + 1 < queue.length) {
         await next();
+      } else if (loop == Loop.playlist && queue.isNotEmpty) {
+        await playTracks(queue, startIndex: 0, play: true);
       }
     } finally {
-      _advancingLive = false;
+      _advancingTrack = false;
     }
+  }
+
+  Future<void> _onNormalTrackCompleted() async {
+    if (_advancingTrack) return;
+    _advancingTrack = true;
+    try {
+      if (loop == Loop.file) {
+        final track = current;
+        if (track == null) return;
+        await playTracks(queue, startIndex: index, play: true);
+        return;
+      }
+      if (index + 1 < queue.length) {
+        await next();
+      } else if (loop == Loop.playlist && queue.isNotEmpty) {
+        await playTracks(queue, startIndex: 0, play: true);
+      }
+    } finally {
+      _advancingTrack = false;
+    }
+  }
+
+  void _mergeMetadataIntoCurrentTrack() {
+    final track = current;
+    if (track == null || isCurrentModule) return;
+    final title = _meta('title');
+    final artist = _meta('artist');
+    final album = _meta('album');
+    final nextTitle =
+        (title.isNotEmpty && title != fileNameOf(track.path)) ? title : null;
+    final nextArtist = artist.isNotEmpty ? artist : null;
+    final nextAlbum = album.isNotEmpty ? album : null;
+    if (nextTitle == null && nextArtist == null && nextAlbum == null) return;
+    final updated = track.copyWith(
+      title: nextTitle ?? track.title,
+      artist: nextArtist ?? track.artist,
+      album: nextAlbum ?? track.album,
+    );
+    if (identical(updated, track)) return;
+    if (updated.title == track.title &&
+        updated.artist == track.artist &&
+        updated.album == track.album) {
+      return;
+    }
+    queue[index] = updated;
+    lastPlayed = updated;
   }
 
   bool get isCurrentModule {
@@ -796,49 +854,7 @@ class PlayerController extends ChangeNotifier {
       unawaited(_prefetchAround());
       unawaited(_loadFolderCover(queue[index]));
       notifyListeners();
-    }
-    // Keep a few tracks ahead in mpv so next/auto-advance never hits a dead end.
-    unawaited(_ensurePlaylistAhead(_playGeneration));
-  }
-
-  Future<void> _ensurePlaylistAhead(int gen) async {
-    if (_player == null || queue.isEmpty || index < 0) return;
-    // Live module PCM cannot be prefetched into the mpv playlist.
-    if (isLiveModule || needsWavTranscode(queue[index].path)) return;
-    try {
-      final loadedPaths = <String>{};
-      final items = _player!.state.playback.playlist.items;
-      for (final media in items) {
-        final path = media.extras?['path']?.toString();
-        if (path != null && path.isNotEmpty) loadedPaths.add(path);
-      }
-
-      // Never insert(0): that shifts mpv indices and desyncs titles.
-      for (var step = 1; step <= 4; step++) {
-        if (gen != _playGeneration) return;
-        final next = index + step;
-        if (next >= queue.length) break;
-        final track = queue[next];
-        if (loadedPaths.contains(track.path)) continue;
-        // Kick download without waiting so add() can use stream URL now.
-        unawaited(() async {
-          try {
-            await _prefetch.ensureLocal(track);
-          } catch (_) {}
-        }());
-        final media = await _mediaFor(track);
-        if (gen != _playGeneration) return;
-        await _player!.add(media);
-        loadedPaths.add(track.path);
-      }
-    } catch (error) {
-      // Current track already playing; surface module/decode failures once.
-      final text = _friendlyError(error);
-      if (text.toLowerCase().contains('decodificar') ||
-          text.toLowerCase().contains('módulo') ||
-          text.toLowerCase().contains('module')) {
-        onUserError?.call(text);
-      }
+      unawaited(_pushMediaSession());
     }
   }
 

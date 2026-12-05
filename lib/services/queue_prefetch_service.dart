@@ -83,6 +83,10 @@ class QueuePrefetchService {
     }
 
     final server = await _servers.getServer(track.serverId);
+    // HTTPS streams remotely — no local cache file required.
+    if (server?.isHttps == true || track.protocol == ServerProtocol.https) {
+      throw StateError('https stream-only');
+    }
     if (server == null) {
       throw StateError('missing server');
     }

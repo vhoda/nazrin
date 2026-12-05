@@ -63,13 +63,17 @@ class _ServerEditorScreenState extends State<ServerEditorScreen> {
   }
 
   ServerConfig _draft() {
+    final host = _host.text.trim();
     return ServerConfig(
       id: widget.existing?.id ?? 'draft',
-      name: _name.text.trim().isEmpty ? _host.text.trim() : _name.text.trim(),
+      name: _name.text.trim().isEmpty ? host : _name.text.trim(),
       protocol: _protocol,
-      host: _host.text.trim(),
-      port: int.tryParse(_port.text.trim()) ?? _protocol.defaultPort,
-      username: _username.text.trim(),
+      host: host,
+      port: _protocol == ServerProtocol.https
+          ? 443
+          : (int.tryParse(_port.text.trim()) ?? _protocol.defaultPort),
+      username:
+          _protocol == ServerProtocol.https ? '' : _username.text.trim(),
       share: _share.text.trim().isEmpty ? null : _share.text.trim(),
       initialPath: _path.text.trim(),
     );
@@ -174,30 +178,40 @@ class _ServerEditorScreenState extends State<ServerEditorScreen> {
             TextFormField(
               controller: _host,
               decoration: InputDecoration(
-                labelText: s.hostOrIp,
-                hintText: '192.168.1.10',
+                labelText: _protocol == ServerProtocol.https
+                    ? 'Host (sin puerto)'
+                    : s.hostOrIp,
+                hintText: _protocol == ServerProtocol.https
+                    ? 'fuckspotify.vhoda.sh'
+                    : '192.168.1.10',
               ),
               validator: (value) =>
                   value == null || value.trim().isEmpty ? s.required : null,
             ),
-            const SizedBox(height: 12),
-            TextFormField(
-              controller: _port,
-              keyboardType: TextInputType.number,
-              decoration: InputDecoration(labelText: s.port),
-              validator: (value) =>
-                  int.tryParse(value ?? '') == null ? s.invalidPort : null,
-            ),
-            const SizedBox(height: 12),
-            TextFormField(
-              controller: _username,
-              decoration: InputDecoration(labelText: s.username),
-            ),
+            if (_protocol != ServerProtocol.https) ...[
+              const SizedBox(height: 12),
+              TextFormField(
+                controller: _port,
+                keyboardType: TextInputType.number,
+                decoration: InputDecoration(labelText: s.port),
+                validator: (value) =>
+                    int.tryParse(value ?? '') == null ? s.invalidPort : null,
+              ),
+              const SizedBox(height: 12),
+              TextFormField(
+                controller: _username,
+                decoration: InputDecoration(labelText: s.username),
+              ),
+            ],
             const SizedBox(height: 12),
             TextFormField(
               controller: _password,
               obscureText: true,
-              decoration: InputDecoration(labelText: s.password),
+              decoration: InputDecoration(
+                labelText: _protocol == ServerProtocol.https
+                    ? 'API key (opcional)'
+                    : s.password,
+              ),
             ),
             if (_protocol == ServerProtocol.smb) ...[
               const SizedBox(height: 12),

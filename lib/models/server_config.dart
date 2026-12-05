@@ -3,7 +3,9 @@ enum ServerProtocol {
   ftp,
   ftps,
   sftp,
-  local;
+  local,
+  /// Nazrin cloud library over HTTPS (host only, port 443).
+  https;
 
   String get label => switch (this) {
         ServerProtocol.smb => 'SMB',
@@ -11,6 +13,7 @@ enum ServerProtocol {
         ServerProtocol.ftps => 'FTPS',
         ServerProtocol.sftp => 'SFTP',
         ServerProtocol.local => 'Local',
+        ServerProtocol.https => 'HTTPS',
       };
 
   int get defaultPort => switch (this) {
@@ -19,6 +22,7 @@ enum ServerProtocol {
         ServerProtocol.ftps => 990,
         ServerProtocol.sftp => 22,
         ServerProtocol.local => 0,
+        ServerProtocol.https => 443,
       };
 
   static ServerProtocol fromName(String name) =>
@@ -53,10 +57,22 @@ class ServerConfig {
 
   bool get isSmb => protocol == ServerProtocol.smb;
   bool get isLocal => protocol == ServerProtocol.local;
+  bool get isHttps => protocol == ServerProtocol.https;
   bool get isFtpFamily =>
       protocol == ServerProtocol.ftp ||
       protocol == ServerProtocol.ftps ||
       protocol == ServerProtocol.sftp;
+
+  /// `https://host` without trailing slash (HTTPS libraries).
+  String get httpsBaseUrl {
+    var h = host.trim();
+    if (h.startsWith('https://')) h = h.substring(8);
+    if (h.startsWith('http://')) h = h.substring(7);
+    while (h.endsWith('/')) {
+      h = h.substring(0, h.length - 1);
+    }
+    return 'https://$h';
+  }
 
   /// Absolute folder path for [ServerProtocol.local] libraries.
   String get localRootPath => host;

@@ -144,6 +144,7 @@ class HomeScreen extends StatelessWidget {
       ServerProtocol.sftp => Icons.terminal_rounded,
       ServerProtocol.ftps => Icons.lock_rounded,
       ServerProtocol.ftp => Icons.cloud_rounded,
+      ServerProtocol.https => Icons.cloud_done_rounded,
       ServerProtocol.local => Icons.folder_rounded,
     };
   }

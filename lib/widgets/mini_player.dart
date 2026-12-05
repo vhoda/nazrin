@@ -1,4 +1,4 @@
-import 'dart:ui';
+import 'dart:async';
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -8,7 +8,7 @@ import '../l10n/app_strings.dart';
 import '../services/player_controller.dart';
 import '../theme/app_theme.dart';
 import 'cover_placeholder.dart';
-import 'odometer_marquee.dart';
+import 'odometer_text.dart';
 import 'player_route.dart';
 
 class MiniPlayer extends StatelessWidget {
@@ -16,103 +16,105 @@ class MiniPlayer extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final player = context.watch<PlayerController>();
-    final track = player.footerTrack;
+    final track = context.select((PlayerController p) => p.footerTrack);
     if (track == null) return const SizedBox.shrink();
 
     final s = AppStrings.of(context);
     final scheme = Theme.of(context).colorScheme;
-    final title = player.displayTitle.isEmpty ? track.title : player.displayTitle;
-    final artist = player.isCurrentModule
-        ? player.displayArtist
-        : (player.displayArtist.isEmpty
-            ? s.unknownArtist
-            : player.displayArtist);
+    final title = context.select((PlayerController p) => p.displayTitle.isEmpty
+        ? track.title
+        : p.displayTitle);
+    final isModule = context.select((PlayerController p) => p.isCurrentModule);
+    final artistRaw = context.select((PlayerController p) => p.displayArtist);
+    final artist = isModule
+        ? artistRaw
+        : (artistRaw.isEmpty ? s.unknownArtist : artistRaw);
+    final playing = context.select((PlayerController p) => p.playing);
+    final coverBytes =
+        context.select((PlayerController p) => isModule ? null : p.coverBytes);
+    final previous =
+        context.select((PlayerController p) => isModule ? null : p.previousCoverBytes);
+    final badge = context.select((PlayerController p) {
+      if (isModule) return p.formatBadge;
+      final hasCover = p.coverBytes != null && p.coverBytes!.isNotEmpty;
+      if (!hasCover && p.previousCoverBytes == null) return p.formatBadge;
+      return null;
+    });
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
-      child: ClipRRect(
+      child: Material(
+        color: scheme.surfaceContainerHighest.withValues(alpha: 0.92),
         borderRadius: BorderRadius.circular(22),
-        child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 22, sigmaY: 22),
-          child: Material(
-            color: scheme.surfaceContainerHighest.withValues(alpha: 0.72),
-            child: InkWell(
-              onTap: () => openNowPlaying(context),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 12,
-                  vertical: 10,
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: () => openNowPlaying(context),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(
+              horizontal: 12,
+              vertical: 10,
+            ),
+            child: Row(
+              children: [
+                Hero(
+                  tag: 'nazrin-cover',
+                  child: CoverArtView(
+                    bytes: coverBytes,
+                    previousBytes: previous,
+                    size: 48,
+                    fallbackColor: AppTheme.missingCover,
+                    formatBadge: badge,
+                    allowPreviousBlur: !isModule,
+                  ),
                 ),
-                child: Row(
-                  children: [
-                    Hero(
-                      tag: 'nazrin-cover',
-                      child: CoverArtView(
-                        bytes: player.isCurrentModule ? null : player.coverBytes,
-                        previousBytes: player.isCurrentModule
-                            ? null
-                            : player.previousCoverBytes,
-                        size: 48,
-                        fallbackColor: AppTheme.missingCover,
-                        formatBadge: (!player.isCurrentModule &&
-                                (player.coverBytes == null ||
-                                    player.coverBytes!.isEmpty) &&
-                                player.previousCoverBytes == null)
-                            ? player.formatBadge
-                            : (player.isCurrentModule
-                                ? player.formatBadge
-                                : null),
-                        allowPreviousBlur: !player.isCurrentModule,
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      OdometerText(
+                        text: title,
+                        maxLines: 1,
+                        textAlign: TextAlign.start,
+                        style: Theme.of(context)
+                            .textTheme
+                            .titleSmall
+                            ?.copyWith(fontWeight: FontWeight.w700),
                       ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          OdometerMarquee(
-                            text: title,
-                            height: 20,
-                            style: Theme.of(context)
-                                .textTheme
-                                .titleSmall
-                                ?.copyWith(fontWeight: FontWeight.w700),
-                          ),
-                          OdometerMarquee(
-                            text: artist,
-                            height: 18,
-                            style: Theme.of(context)
-                                .textTheme
-                                .bodySmall
-                                ?.copyWith(color: scheme.onSurfaceVariant),
-                          ),
-                        ],
+                      const SizedBox(height: 2),
+                      OdometerText(
+                        text: artist,
+                        maxLines: 1,
+                        textAlign: TextAlign.start,
+                        style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                            ),
                       ),
-                    ),
-                    IconButton(
-                      onPressed: () async {
-                        await HapticFeedback.lightImpact();
-                        await player.playPause();
-                      },
-                      icon: Icon(
-                        player.playing
-                            ? Icons.pause_rounded
-                            : Icons.play_arrow_rounded,
-                        color: AppTheme.playerPrimarySoft,
-                      ),
-                    ),
-                    IconButton(
-                      onPressed: () async {
-                        await HapticFeedback.selectionClick();
-                        await player.next();
-                      },
-                      icon: const Icon(Icons.skip_next_rounded),
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
-              ),
+                IconButton(
+                  onPressed: () {
+                    final ctrl = context.read<PlayerController>();
+                    HapticFeedback.lightImpact();
+                    unawaited(ctrl.playPause());
+                  },
+                  icon: Icon(
+                    playing
+                        ? Icons.pause_rounded
+                        : Icons.play_arrow_rounded,
+                  ),
+                ),
+                IconButton(
+                  onPressed: () {
+                    final ctrl = context.read<PlayerController>();
+                    HapticFeedback.selectionClick();
+                    unawaited(ctrl.next());
+                  },
+                  icon: const Icon(Icons.skip_next_rounded),
+                ),
+              ],
             ),
           ),
         ),

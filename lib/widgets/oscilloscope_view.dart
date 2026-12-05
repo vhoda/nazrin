@@ -98,9 +98,12 @@ class _OscilloscopeViewState extends State<OscilloscopeView>
         if (!mounted) return;
         _applySnap(snap);
       });
-      // Steady 20 fps paint — avoids flood of setState from the pump.
-      _ticker = createTicker((_) {
+      // Steady ~12 fps paint — avoids flood of setState from the pump.
+      var lastPaint = Duration.zero;
+      _ticker = createTicker((elapsed) {
         if (!_dirty || !mounted) return;
+        if (elapsed - lastPaint < const Duration(milliseconds: 80)) return;
+        lastPaint = elapsed;
         _dirty = false;
         setState(() {});
       })
@@ -108,6 +111,15 @@ class _OscilloscopeViewState extends State<OscilloscopeView>
       return;
     }
 
+    var lastPaint = Duration.zero;
+    _ticker = createTicker((elapsed) {
+      if (!_dirty || !mounted) return;
+      if (elapsed - lastPaint < const Duration(milliseconds: 80)) return;
+      lastPaint = elapsed;
+      _dirty = false;
+      setState(() {});
+    })
+      ..start();
     _pcmSub = widget.pcm.listen(_ingestStereo);
   }
 
@@ -131,7 +143,7 @@ class _OscilloscopeViewState extends State<OscilloscopeView>
     }
     _left = left;
     _right = right;
-    if (mounted) setState(() {});
+    _dirty = true;
   }
 
   @override

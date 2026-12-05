@@ -13,18 +13,24 @@ import 'package:saf/saf.dart';
 
 import 'audio_extensions.dart';
 import 'ftp_browser_service.dart';
+import 'https_library_service.dart';
 import 'local_browser_service.dart';
 
 /// Shared lightweight cover cache (memory + disk, resized).
 class CoverArtService {
-  CoverArtService({ServerRepository? servers, FtpBrowserService? ftp})
-    : _servers = servers ?? ServerRepository(),
-      _ftp = ftp ?? FtpBrowserService();
+  CoverArtService({
+    ServerRepository? servers,
+    FtpBrowserService? ftp,
+    HttpsLibraryService? https,
+  })  : _servers = servers ?? ServerRepository(),
+        _ftp = ftp ?? FtpBrowserService(),
+        _https = https ?? HttpsLibraryService();
 
   static final CoverArtService instance = CoverArtService();
 
   final ServerRepository _servers;
   final FtpBrowserService _ftp;
+  final HttpsLibraryService _https;
   final Map<String, Uint8List?> _memory = {};
   final Map<String, Future<Uint8List?>> _inflight = {};
   final Map<String, DateTime> _nullUntil = {};
@@ -37,12 +43,64 @@ class CoverArtService {
   Future<Uint8List?> coverForTrack(TrackItem track) {
     // Modules never show folder art — UI uses format pill instead.
     if (needsWavTranscode(track.path)) return Future.value(null);
+    if (track.protocol == ServerProtocol.https) {
+      return _loadHttpsTrackCover(track);
+    }
     final folder = parentRemotePath(track.path);
     return coverForFolder(
       serverId: track.serverId,
       folderPath: folder,
       share: track.share,
     );
+  }
+
+  Future<Uint8List?> _loadHttpsTrackCover(TrackItem track) async {
+    final key = _key(track.serverId, 'track:${track.path}');
+    if (_memory.containsKey(key)) {
+      final cached = _memory[key];
+      if (cached != null) return cached;
+      final until = _nullUntil[key];
+      if (until != null && DateTime.now().isBefore(until)) {
+        return null;
+      }
+    }
+    final pending = _inflight[key];
+    if (pending != null) return pending;
+    final future = () async {
+      final cacheFile = await _cacheFile(key);
+      if (await cacheFile.exists() && await cacheFile.length() > 0) {
+        final cached = await cacheFile.readAsBytes();
+        _remember(key, cached);
+        return cached;
+      }
+      final server = await _servers.getServer(track.serverId);
+      if (server == null || !server.isHttps) {
+        _rememberMiss(key);
+        return null;
+      }
+      try {
+        final password = await _servers.passwordFor(track.serverId);
+        final raw = await _https.fetchCoverBytes(
+          server: server,
+          trackPathOrId: track.path,
+          password: password,
+        );
+        if (raw == null || raw.isEmpty) {
+          _rememberMiss(key);
+          return null;
+        }
+        final slim = await _downsample(Uint8List.fromList(raw));
+        await cacheFile.parent.create(recursive: true);
+        await cacheFile.writeAsBytes(slim, flush: true);
+        _remember(key, slim);
+        return slim;
+      } catch (_) {
+        _rememberMiss(key);
+        return null;
+      }
+    }();
+    _inflight[key] = future;
+    return future.whenComplete(() => _inflight.remove(key));
   }
 
   Future<Uint8List?> coverForFolder({
@@ -177,6 +235,9 @@ class CoverArtService {
             if (!await source.exists()) continue;
             await source.copy(local.path);
           }
+        } else if (server.protocol == ServerProtocol.https) {
+          // Folder browse covers are track-scoped on HTTPS; skip name probes.
+          break;
         } else if (server.protocol == ServerProtocol.smb) {
           final shareName = share ?? server.share;
           if (shareName == null || shareName.isEmpty) continue;

@@ -9,7 +9,6 @@ import '../theme/app_theme.dart';
 import '../widgets/app_page_route.dart';
 import '../widgets/cover_placeholder.dart';
 import '../widgets/meta_placeholder.dart';
-import '../widgets/odometer_marquee.dart';
 import '../widgets/odometer_text.dart';
 import '../widgets/oscilloscope_view.dart';
 import 'queue_screen.dart';
@@ -81,29 +80,53 @@ class NowPlayingScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final player = context.watch<PlayerController>();
+    // Select fields — never watch the whole controller (position ticks janked
+    // cover blur + odometer on iPhone).
+    final player = context.read<PlayerController>();
     final s = AppStrings.of(context);
     final scheme = Theme.of(context).colorScheme;
-    final trackKey = player.current?.id ?? player.lastPlayed?.id ?? 'none';
-    final settling = player.switchingTrack || player.buffering;
-    final title = player.displayTitle.isEmpty
-        ? s.nothingPlaying
-        : player.displayTitle;
-    final hasArtist = player.displayArtist.trim().isNotEmpty;
-    final artist = player.isCurrentModule
-        ? player.displayArtist
-        : (hasArtist
-              ? player.displayArtist
-              : (settling ? '' : s.unknownArtist));
-    final album = player.displayAlbum;
-    final showArtistPlaceholder =
-        !player.isCurrentModule && !hasArtist && settling;
-    final showAlbumPlaceholder =
-        !player.isCurrentModule && album.isEmpty && settling;
-    final hasCover = player.coverBytes != null && player.coverBytes!.isNotEmpty;
-    final showScope =
-        player.coverVisualMode == CoverVisualMode.oscilloscope &&
-        player.pcmStream != null;
+    final trackKey = context.select(
+      (PlayerController p) => p.current?.id ?? p.lastPlayed?.id ?? 'none',
+    );
+    final settling = context.select(
+      (PlayerController p) => p.switchingTrack || p.buffering,
+    );
+    final switchingTrack =
+        context.select((PlayerController p) => p.switchingTrack);
+    final isModule = context.select((PlayerController p) => p.isCurrentModule);
+    final titleRaw = context.select((PlayerController p) => p.displayTitle);
+    final title = titleRaw.isEmpty ? s.nothingPlaying : titleRaw;
+    final artistRaw = context.select((PlayerController p) => p.displayArtist);
+    final hasArtist = artistRaw.trim().isNotEmpty;
+    final artist = isModule
+        ? artistRaw
+        : (hasArtist ? artistRaw : (settling ? '' : s.unknownArtist));
+    final album = context.select((PlayerController p) => p.displayAlbum);
+    final showArtistPlaceholder = !isModule && !hasArtist && settling;
+    final showAlbumPlaceholder = !isModule && album.isEmpty && settling;
+    final coverBytes = context.select(
+      (PlayerController p) => isModule ? null : p.coverBytes,
+    );
+    final previousCover = context.select(
+      (PlayerController p) => isModule ? null : p.previousCoverBytes,
+    );
+    final hasCover = coverBytes != null && coverBytes.isNotEmpty;
+    final formatBadge = context.select((PlayerController p) => p.formatBadge);
+    final showScope = context.select(
+      (PlayerController p) =>
+          p.coverVisualMode == CoverVisualMode.oscilloscope &&
+          p.pcmStream != null,
+    );
+    final pcm = context.select((PlayerController p) => p.pcmStream);
+    final playing = context.select((PlayerController p) => p.playing);
+    final shuffle = context.select((PlayerController p) => p.shuffle);
+    final loop = context.select((PlayerController p) => p.loop);
+    final details = context.select((PlayerController p) {
+      if (p.displayDetails.isEmpty) {
+        return p.formatBadge.replaceFirst('.', '').toUpperCase();
+      }
+      return p.displayDetails;
+    });
 
     return GestureDetector(
       onVerticalDragEnd: (details) {
@@ -122,7 +145,7 @@ class NowPlayingScreen extends StatelessWidget {
           title: Row(
             children: [
               Flexible(child: Text(s.nowPlaying)),
-              if (player.switchingTrack) ...[
+              if (switchingTrack) ...[
                 const SizedBox(width: 10),
                 const SizedBox(
                   width: 16,
@@ -157,9 +180,9 @@ class NowPlayingScreen extends StatelessWidget {
                     final coverSize = constraints.maxWidth;
                     return Align(
                       alignment: Alignment.center,
-                      child: showScope
+                      child: showScope && pcm != null
                           ? OscilloscopeView(
-                              pcm: player.pcmStream!,
+                              pcm: pcm,
                               size: coverSize,
                               borderRadius: 28,
                               // Modules too: master stereo scope (not per-channel).
@@ -168,23 +191,18 @@ class NowPlayingScreen extends StatelessWidget {
                           : Hero(
                               tag: 'nazrin-cover',
                               child: CoverArtView(
-                                bytes: player.isCurrentModule
-                                    ? null
-                                    : player.coverBytes,
-                                previousBytes: player.isCurrentModule
-                                    ? null
-                                    : player.previousCoverBytes,
+                                bytes: coverBytes,
+                                previousBytes: previousCover,
                                 size: coverSize,
                                 borderRadius: 28,
                                 fallbackColor: AppTheme.missingCover,
                                 // Never flash the format pill over blur while loading.
-                                formatBadge:
-                                    (!player.isCurrentModule &&
+                                formatBadge: (!isModule &&
                                         !hasCover &&
-                                        player.previousCoverBytes == null)
-                                    ? player.formatBadge
+                                        previousCover == null)
+                                    ? formatBadge
                                     : null,
-                                allowPreviousBlur: !player.isCurrentModule,
+                                allowPreviousBlur: !isModule,
                               ),
                             ),
                     );
@@ -195,7 +213,7 @@ class NowPlayingScreen extends StatelessWidget {
                   key: ValueKey('meta-$trackKey'),
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    if (settling && player.displayTitle.isEmpty)
+                    if (settling && titleRaw.isEmpty)
                       const MetaPlaceholder(widthFactor: 0.62, height: 22)
                     else
                       OdometerText(
@@ -218,15 +236,16 @@ class NowPlayingScreen extends StatelessWidget {
                               fontWeight: FontWeight.w600,
                             ),
                       ),
-                    if (!player.isCurrentModule &&
+                    if (!isModule &&
                         (album.isNotEmpty || showAlbumPlaceholder)) ...[
                       const SizedBox(height: 4),
                       if (showAlbumPlaceholder)
                         const MetaPlaceholder(widthFactor: 0.32, height: 14)
                       else
-                        OdometerMarquee(
+                        OdometerText(
                           text: album,
-                          height: 20,
+                          textAlign: TextAlign.start,
+                          maxLines: 1,
                           style: Theme.of(context).textTheme.bodyMedium
                               ?.copyWith(color: scheme.onSurfaceVariant),
                         ),
@@ -234,7 +253,7 @@ class NowPlayingScreen extends StatelessWidget {
                   ],
                 ),
                 const SizedBox(height: 16),
-                _SeekBar(player: player, format: _format),
+                _SeekBar(format: _format),
                 const SizedBox(height: 12),
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceEvenly,
@@ -246,7 +265,7 @@ class NowPlayingScreen extends StatelessWidget {
                       },
                       icon: Icon(
                         Icons.shuffle_rounded,
-                        color: player.shuffle
+                        color: shuffle
                             ? AppTheme.playerPrimarySoft
                             : scheme.onSurface,
                       ),
@@ -271,7 +290,7 @@ class NowPlayingScreen extends StatelessWidget {
                         await player.playPause();
                       },
                       child: Icon(
-                        player.playing
+                        playing
                             ? Icons.pause_rounded
                             : Icons.play_arrow_rounded,
                         size: 36,
@@ -291,12 +310,12 @@ class NowPlayingScreen extends StatelessWidget {
                         await player.cycleLoop();
                       },
                       icon: Icon(
-                        switch (player.loop) {
+                        switch (loop) {
                           Loop.file => Icons.repeat_one_rounded,
                           Loop.playlist => Icons.repeat_rounded,
                           Loop.off => Icons.repeat_rounded,
                         },
-                        color: player.loop == Loop.off
+                        color: loop == Loop.off
                             ? scheme.onSurface
                             : AppTheme.playerPrimarySoft,
                       ),
@@ -308,11 +327,7 @@ class NowPlayingScreen extends StatelessWidget {
                   children: [
                     Expanded(
                       child: Text(
-                        player.displayDetails.isEmpty
-                            ? player.formatBadge
-                                  .replaceFirst('.', '')
-                                  .toUpperCase()
-                            : player.displayDetails,
+                        details,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: Theme.of(context).textTheme.labelMedium
@@ -343,9 +358,8 @@ class NowPlayingScreen extends StatelessWidget {
 }
 
 class _SeekBar extends StatefulWidget {
-  const _SeekBar({required this.player, required this.format});
+  const _SeekBar({required this.format});
 
-  final PlayerController player;
   final String Function(Duration) format;
 
   @override
@@ -357,11 +371,13 @@ class _SeekBarState extends State<_SeekBar> {
 
   @override
   Widget build(BuildContext context) {
-    final player = widget.player;
-    final dur = player.duration;
-    final maxMs = dur.inMilliseconds <= 0 ? 1.0 : dur.inMilliseconds.toDouble();
+    final player = context.read<PlayerController>();
+    final position = context.select((PlayerController p) => p.position);
+    final duration = context.select((PlayerController p) => p.duration);
+    final maxMs =
+        duration.inMilliseconds <= 0 ? 1.0 : duration.inMilliseconds.toDouble();
     // Keep thumb + label on the same clock (modules: OpenMPT position/duration).
-    final posMs = player.position.inMilliseconds.clamp(0, maxMs.round());
+    final posMs = position.inMilliseconds.clamp(0, maxMs.round());
     final value = (_dragMs ?? posMs.toDouble()).clamp(0.0, maxMs);
 
     return Column(
@@ -391,7 +407,7 @@ class _SeekBarState extends State<_SeekBar> {
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
             Text(widget.format(Duration(milliseconds: value.round()))),
-            Text(widget.format(player.duration)),
+            Text(widget.format(duration)),
           ],
         ),
       ],

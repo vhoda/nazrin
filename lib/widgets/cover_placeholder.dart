@@ -22,8 +22,10 @@ class CoverArtView extends StatelessWidget {
   final double size;
   final double borderRadius;
   final Color fallbackColor;
+
   /// Extension without or with dot, e.g. `flac` / `.xm`.
   final String? formatBadge;
+
   /// When false (modules), skip blurred previous art and show solid fallback + pill.
   final bool allowPreviousBlur;
 
@@ -35,10 +37,10 @@ class CoverArtView extends StatelessWidget {
     }
 
     final current = asBytes(bytes);
-    final previous =
-        allowPreviousBlur ? asBytes(previousBytes) : null;
+    final previous = allowPreviousBlur ? asBytes(previousBytes) : null;
     // Pill only when there is truly no art (not during blur transition).
-    final showBadge = current == null &&
+    final showBadge =
+        current == null &&
         previous == null &&
         (formatBadge != null && formatBadge!.trim().isNotEmpty);
     final badge = _normalizeBadge(formatBadge);
@@ -47,58 +49,69 @@ class CoverArtView extends StatelessWidget {
     final pad = (size * 0.06).clamp(6.0, 16.0);
 
     // Material + hard clip avoids Hero yellow overflow stripes around the pill.
-    return Material(
-      type: MaterialType.transparency,
-      clipBehavior: Clip.antiAlias,
-      borderRadius: BorderRadius.circular(borderRadius),
-      child: SizedBox(
-        width: size,
-        height: size,
-        child: Stack(
-          fit: StackFit.expand,
-          clipBehavior: Clip.hardEdge,
-          children: [
-            const ColoredBox(color: AppTheme.missingCover),
-            if (fallbackColor != AppTheme.missingCover)
-              ColoredBox(color: fallbackColor),
-            // Blurred previous cover while loading / during crossfade.
-            if (showBlur)
-              ImageFiltered(
-                imageFilter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-                child: Image.memory(
-                  previous,
+    // RepaintBoundary keeps blur off the position-tick paint path.
+    return RepaintBoundary(
+      child: Material(
+        type: MaterialType.transparency,
+        clipBehavior: Clip.antiAlias,
+        borderRadius: BorderRadius.circular(borderRadius),
+        child: SizedBox(
+          width: size,
+          height: size,
+          child: Stack(
+            fit: StackFit.expand,
+            clipBehavior: Clip.hardEdge,
+            children: [
+              const ColoredBox(color: AppTheme.missingCover),
+              if (fallbackColor != AppTheme.missingCover)
+                ColoredBox(color: fallbackColor),
+              // Soft previous cover while loading — low sigma for iPhone perf.
+              if (showBlur)
+                ImageFiltered(
+                  imageFilter: ImageFilter.blur(
+                    sigmaX: size > 120 ? 10 : 6,
+                    sigmaY: size > 120 ? 10 : 6,
+                    tileMode: TileMode.decal,
+                  ),
+                  child: Image.memory(
+                    previous,
+                    fit: BoxFit.cover,
+                    width: size,
+                    height: size,
+                    gaplessPlayback: true,
+                    filterQuality: FilterQuality.low,
+                    cacheWidth: size > 120 ? 256 : 96,
+                  ),
+                ),
+              if (showBlur && current == null)
+                ColoredBox(color: Colors.black.withValues(alpha: 0.22)),
+              if (current != null)
+                Image.memory(
+                  current,
+                  key: ValueKey(current.hashCode),
                   fit: BoxFit.cover,
                   width: size,
                   height: size,
                   gaplessPlayback: true,
+                  filterQuality: FilterQuality.medium,
+                  cacheWidth: size > 120 ? 512 : 128,
+                )
+              else if (!showBlur)
+                Center(
+                  child: Icon(
+                    Icons.music_note_rounded,
+                    color: Colors.white38,
+                    size: noteSize,
+                  ),
                 ),
-              ),
-            if (showBlur && current == null)
-              ColoredBox(color: Colors.black.withValues(alpha: 0.22)),
-            if (current != null)
-              Image.memory(
-                current,
-                key: ValueKey(current.hashCode),
-                fit: BoxFit.cover,
-                width: size,
-                height: size,
-                gaplessPlayback: true,
-              )
-            else if (!showBlur)
-              Center(
-                child: Icon(
-                  Icons.music_note_rounded,
-                  color: Colors.white38,
-                  size: noteSize,
+              if (showBadge && badge.isNotEmpty)
+                Positioned(
+                  right: pad,
+                  bottom: pad,
+                  child: _FormatPill(label: badge, compact: size < 72),
                 ),
-              ),
-            if (showBadge && badge.isNotEmpty)
-              Positioned(
-                right: pad,
-                bottom: pad,
-                child: _FormatPill(label: badge, compact: size < 72),
-              ),
-          ],
+            ],
+          ),
         ),
       ),
     );

@@ -201,4 +201,97 @@ Cuando el servidor esté vivo, la app deberá:
 
 Campos locales actuales en Nazrin útiles para mapear:
 `PlaybackEvent`: `serverId`, `trackPath`, `title`, `artist`, `album`, `listenedMs`, `playedAt`.
-`ServerProtocol`: `smb` | `ftp` | `ftps` | `sftp` | `local`.
+`ServerProtocol`: `smb` | `ftp` | `ftps` | `sftp` | `local` | `https`.
+
+---
+
+## Extensión — Biblioteca HTTPS (fuckspotify / cloud Opus)
+
+Además del scrobble, el mismo backend (BD compartida con **vhoda.cl/backoffice**) debe exponer una **biblioteca remota por HTTPS** que Nazrin usa como protocolo `https` (solo host, puerto 443 implícito — sin campo de puerto en la UI).
+
+### Hosts
+- Público / edge: **`https://fuckspotify.vhoda.sh`** (esto es lo que el usuario pega en Nazrin como host).
+- Origen / backoffice: **`https://vhoda.cl/backoffice`** (misma base de datos; ampliar tablas para metadata y uploads).
+
+En Nazrin el campo es solo el hostname (`fuckspotify.vhoda.sh`). La app construye `https://{host}` y llama a `/v1/...`.
+
+### Objetivo de producto
+1. Subir canciones (FLAC preferido) desde el backoffice.
+2. Persistir **metadata** (title, artist, album, cover, duration) en la misma BD de vhoda.
+3. **Transcodificar cada FLAC → Opus** (ogg/opus) al subir o en cola de workers; servir Opus por defecto al stream.
+4. Permitir a Nazrin navegar carpetas/álbumes, streamear y pedir carátulas **sin SMB**.
+
+### Modelo ampliado (además de lo anterior)
+
+**library_tracks** (o ampliar `tracks`)
+- `id` uuid (también usable como `path` en el cliente)
+- `user_id` / tenant
+- `title`, `artist`, `album`, `album_artist` nullable
+- `duration_ms`
+- `format_original` (`flac`, `wav`, …)
+- `format_stream` (`opus` — obligatorio tras pipeline)
+- `storage_key_original` (objeto FLAC)
+- `storage_key_opus` (objeto Opus listo para stream)
+- `cover_key` nullable
+- `folder_path` (ruta lógica tipo `/Albums/Foo` para browse)
+- `uploaded_at`, `transcode_status` (`pending`|`ready`|`failed`)
+
+### Pipeline FLAC → Opus
+- Al completar upload: encolar job.
+- `ffmpeg -i input.flac -c:a libopus -b:a 160k -vn output.opus` (o 128–192k; documentar default 160k).
+- Guardar `storage_key_opus`; marcar `transcode_status=ready`.
+- Stream **solo** cuando `ready`; si `pending`, `409` con `{ "error": { "code": "transcoding" } }`.
+- Conservar FLAC original para re-encode / descarga admin; Nazrin no necesita el FLAC.
+
+### Endpoints biblioteca (Nazrin HTTPS)
+
+Base: `https://fuckspotify.vhoda.sh/v1`  
+Auth: igual que scrobble (`Authorization: Bearer` / `X-Nazrin-Key`) o `?key=` en URLs de media (mpv no manda headers custom con facilidad).
+
+- `GET /v1/health` → `{ "ok": true, "version": "…", "library": true }`
+- `GET /v1/library/browse?path=`  
+  - `path` vacío = raíz.  
+  - Response:
+  ```json
+  {
+    "path": "/",
+    "entries": [
+      {
+        "name": "Album Name",
+        "path": "/Album Name",
+        "type": "dir",
+        "is_directory": true
+      },
+      {
+        "id": "uuid",
+        "name": "01 - Track.flac",
+        "path": "uuid",
+        "type": "track",
+        "is_audio": true,
+        "title": "Track",
+        "artist": "Artist",
+        "album": "Album Name",
+        "duration_ms": 240000,
+        "size": 1234567
+      }
+    ]
+  }
+  ```
+  - Nazrin usa `path` (id o ruta) para stream/cover; metadata `title`/`artist`/`album` si vienen rellenan Now Playing sin parsear el filename.
+- `GET /v1/library/tracks/{id}/stream`  
+  - `Content-Type: audio/ogg` (Opus en Ogg) o `audio/opus`.  
+  - Soportar `Range`.  
+  - Redirect 302 a CDN firmado OK si es estable.
+- `GET /v1/library/tracks/{id}/cover`  
+  - JPEG/PNG; 404 si no hay arte.
+- `GET /v1/library/tracks/{id}` → metadata JSON (opcional).
+
+### Backoffice (vhoda.cl)
+- UI de subida multi-archivo FLAC + edición de title/artist/album/cover.
+- Lista estado de transcode.
+- Misma API key / usuarios que el resto del ecosistema vhoda.
+
+### Criterio de aceptación (biblioteca)
+- Desde Nazrin: protocolo HTTPS, host `fuckspotify.vhoda.sh`, sin puerto → browse → play Opus → cover + metadata.
+- Un FLAC subido aparece como track solo cuando Opus está `ready`.
+- Scrobble `/v1/plays` sigue funcionando contra la misma BD (`protocol: "https"`).

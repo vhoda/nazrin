@@ -7,6 +7,9 @@ class RemoteEntry {
     required this.kind,
     this.size = 0,
     this.modified,
+    this.title,
+    this.artist,
+    this.album,
   });
 
   final String name;
@@ -14,6 +17,9 @@ class RemoteEntry {
   final RemoteEntryKind kind;
   final int size;
   final DateTime? modified;
+  final String? title;
+  final String? artist;
+  final String? album;
 
   bool get isDirectory => kind == RemoteEntryKind.directory;
   bool get isAudio => kind == RemoteEntryKind.audio;

@@ -100,6 +100,13 @@ class _BrowserScreenState extends State<BrowserScreen> {
           password: password,
         );
         _entries = [];
+      } else if (widget.server.isHttps) {
+        _shares = [];
+        _entries = await state.https.listDirectory(
+          server: widget.server,
+          password: password,
+          path: widget.path,
+        );
       } else if (widget.server.isSmb) {
         _entries = await state.smb.listDirectory(
           server: widget.server,
@@ -186,17 +193,28 @@ class _BrowserScreenState extends State<BrowserScreen> {
     final tracks = <TrackItem>[];
     for (final audio in audios) {
       final parsed = parseTrackName(audio.name);
+      final apiTitle = audio.title?.trim();
+      final apiArtist = audio.artist?.trim();
+      final apiAlbum = audio.album?.trim();
       tracks.add(
         TrackItem(
           id: _uuid.v4(),
           serverId: widget.server.id,
           protocol: widget.server.protocol,
-          // Modules get the embedded song title when decoded; filename is temporary.
-          title: parsed.title,
+          // Prefer cloud/API metadata; fall back to filename parse.
+          title: (apiTitle != null && apiTitle.isNotEmpty)
+              ? apiTitle
+              : parsed.title,
           path: audio.path,
-          artist: needsWavTranscode(audio.name) ? null : parsed.artist,
+          artist: needsWavTranscode(audio.name)
+              ? null
+              : ((apiArtist != null && apiArtist.isNotEmpty)
+                  ? apiArtist
+                  : parsed.artist),
           share: _share,
-          album: folderLabel,
+          album: (apiAlbum != null && apiAlbum.isNotEmpty)
+              ? apiAlbum
+              : folderLabel,
         ),
       );
     }

@@ -1,11 +1,14 @@
 import '../models/server_config.dart';
 import '../models/track_item.dart';
 import 'ftp_range_proxy.dart';
+import 'https_library_service.dart';
 
 class MediaUriBuilder {
-  MediaUriBuilder(this._proxy);
+  MediaUriBuilder(this._proxy, {HttpsLibraryService? https})
+      : _https = https ?? HttpsLibraryService();
 
   final FtpRangeProxy _proxy;
+  final HttpsLibraryService _https;
 
   Future<Uri> build({
     required ServerConfig server,
@@ -15,6 +18,14 @@ class MediaUriBuilder {
   }) async {
     if (server.protocol == ServerProtocol.local) {
       return Uri.file(track.path);
+    }
+
+    if (server.protocol == ServerProtocol.https) {
+      return _https.streamUri(
+        server: server,
+        trackPathOrId: track.path,
+        password: password,
+      );
     }
 
     if (server.protocol == ServerProtocol.smb) {
