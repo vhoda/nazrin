@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../l10n/app_strings.dart';
 import '../models/server_config.dart';
 import '../state/app_state.dart';
+import '../widgets/confirm_dialog.dart';
 import '../widgets/top_toast.dart';
 
 class ServerEditorScreen extends StatefulWidget {
@@ -105,6 +106,14 @@ class _ServerEditorScreenState extends State<ServerEditorScreen> {
   Future<void> _save() async {
     if (!_formKey.currentState!.validate()) return;
     final s = AppStrings.of(context);
+    if (widget.existing != null) {
+      final ok = await confirmAction(
+        context,
+        title: s.editServer,
+        message: s.areYouSure,
+      );
+      if (!ok || !mounted) return;
+    }
     setState(() => _saving = true);
     try {
       final draft = _draft();

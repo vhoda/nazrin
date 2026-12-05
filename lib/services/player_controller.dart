@@ -1,8 +1,10 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:mpv_audio_kit/mpv_audio_kit.dart';
+import 'package:path_provider/path_provider.dart';
 
 import '../data/history_repository.dart';
 import '../data/playback_session_store.dart';
@@ -70,6 +72,7 @@ class PlayerController extends ChangeNotifier {
   Duration duration = Duration.zero;
   Uint8List? coverBytes;
   Uint8List? previousCoverBytes;
+
   /// Survives clears so track changes can always blur the last real art.
   Uint8List? _lastGoodCover;
   String? errorMessage;
@@ -81,6 +84,8 @@ class PlayerController extends ChangeNotifier {
 
   double? _stableBitrate;
   Timer? _bitrateSettle;
+  /// mpv cache-speed (bytes/sec) — shown on HTTPS Now Playing.
+  double cacheSpeedBps = 0;
   CoverVisualMode coverVisualMode = CoverVisualMode.artwork;
   ModuleLiveSession? _liveModule;
   OpenmptEngine? _openmpt;
@@ -128,6 +133,20 @@ class PlayerController extends ChangeNotifier {
     await _prefetch.clear();
     await ModuleTranscoder.clearAll();
     await _covers.clearAll();
+    try {
+      final tmp = await getTemporaryDirectory();
+      for (final name in const [
+        'nazrin_queue_cache',
+        'nazrin_module_live',
+        'nazrin_modules',
+        'nazrin_cover_scratch',
+      ]) {
+        final dir = Directory('${tmp.path}/$name');
+        if (await dir.exists()) {
+          await dir.delete(recursive: true);
+        }
+      }
+    } catch (_) {}
   }
 
   Future<void> stopAndClearQueue() async {
@@ -178,19 +197,29 @@ class PlayerController extends ChangeNotifier {
 
   void _startOpenmptUiTick() {
     _openmptUiTick?.cancel();
-    // ~5 Hz scrubber; keep duration locked to OpenMPT (never mpv PCM length).
+    // ~5 Hz scrubber from OpenMPT sample clock (not mpv, not get_position).
     _openmptUiTick = Timer.periodic(const Duration(milliseconds: 200), (_) {
       final eng = _openmpt;
       if (eng == null || _liveSeeking) return;
       var dirty = false;
-      if (eng.duration > Duration.zero && eng.duration != duration) {
+      // Seed duration once from OpenMPT estimate; grow if song outruns it.
+      if (eng.duration > Duration.zero &&
+          (_moduleDuration == null || _moduleDuration == Duration.zero)) {
         duration = eng.duration;
         _moduleDuration = eng.duration;
         dirty = true;
       }
       final next = eng.position;
-      if ((next.inMilliseconds - position.inMilliseconds).abs() >= 40) {
+      if (next != position) {
         position = next;
+        dirty = true;
+      }
+      if (duration > Duration.zero && next > duration) {
+        duration = next;
+        _moduleDuration = next;
+        dirty = true;
+      } else if (duration <= Duration.zero && next > Duration.zero) {
+        duration = next + const Duration(seconds: 1);
         dirty = true;
       }
       if (!dirty) return;
@@ -227,22 +256,22 @@ class PlayerController extends ChangeNotifier {
       const MediaSession(autoApplyPlaylistNavigation: false),
     );
     await _player!.setPrefetchPlaylist(false);
-    // Low initial buffer for HTTPS Opus streams (fuckspotify TTFB guide).
+    // Low initial buffer for HTTPS Opus (TTFB); SMB still prefetches files.
     await _player!.setCache(
       const CacheSettings(
         mode: Cache.yes,
-        secs: Duration(seconds: 8),
+        secs: Duration(seconds: 4),
         onDisk: false,
         pause: true,
-        pauseWait: Duration(seconds: 1),
+        pauseWait: Duration(milliseconds: 500),
         pauseInitial: true,
       ),
     );
     await _player!.setDemuxer(
       const DemuxerSettings(
-        maxBytes: 8 * 1024 * 1024,
-        maxBackBytes: 2 * 1024 * 1024,
-        readahead: Duration(seconds: 2),
+        maxBytes: 4 * 1024 * 1024,
+        maxBackBytes: 1 * 1024 * 1024,
+        readahead: Duration(seconds: 1),
       ),
     );
 
@@ -302,11 +331,8 @@ class PlayerController extends ChangeNotifier {
       }),
       _player!.stream.duration.listen((value) {
         if (_openmpt != null) {
-          // Never use growing PCM "duration so far" for modules.
-          final fixed = _moduleDuration ?? _openmpt?.duration;
-          if (fixed != null && fixed > Duration.zero) {
-            duration = fixed;
-          }
+          // Ignore mpv PCM length entirely for OpenMPT.
+          return;
         } else if (_liveModule != null) {
           final probed = _moduleDuration;
           if (probed != null && probed > Duration.zero) {
@@ -373,6 +399,12 @@ class PlayerController extends ChangeNotifier {
         notifyListeners();
       }),
       _player!.stream.audioBitrate.listen(_onBitrate),
+      _player!.stream.cacheSpeed.listen((value) {
+        if (!isCurrentHttps) return;
+        if ((value - cacheSpeedBps).abs() < 256) return;
+        cacheSpeedBps = value;
+        notifyListeners();
+      }),
       _player!.stream.audioSampleRate.listen((value) {
         sampleRate = value == 0 ? null : value;
         notifyListeners();
@@ -431,15 +463,23 @@ class PlayerController extends ChangeNotifier {
     if (nextIsModule) {
       previousCoverBytes = null;
       coverBytes = null;
+      _lastGoodCover = null;
       return;
     }
     final outgoing = (coverBytes != null && coverBytes!.isNotEmpty)
         ? coverBytes
         : _lastGoodCover;
     if (outgoing != null && outgoing.isNotEmpty) {
-      previousCoverBytes = outgoing;
+      // Copy so blur layer survives even if buffers are reused.
+      previousCoverBytes = Uint8List.fromList(outgoing);
+      _lastGoodCover = previousCoverBytes;
     }
     coverBytes = null;
+  }
+
+  bool get isCurrentHttps {
+    final t = current ?? lastPlayed;
+    return t?.protocol == ServerProtocol.https;
   }
 
   void _setCover(Uint8List bytes) {
@@ -448,16 +488,20 @@ class PlayerController extends ChangeNotifier {
     coverBytes = bytes;
     notifyListeners();
     unawaited(_pushMediaSession());
+    // previousCoverBytes stays until the track settles (blur + spinner).
+  }
+
+  void _finishCoverTransition() {
+    if (previousCoverBytes == null) return;
     final keep = previousCoverBytes;
-    if (keep == null || keep.isEmpty) return;
-    // Let blur → sharp animation finish before dropping previousBytes.
-    Timer(const Duration(milliseconds: 560), () {
-      if (identical(previousCoverBytes, keep) ||
-          (previousCoverBytes != null &&
-              previousCoverBytes!.length == keep.length)) {
-        previousCoverBytes = null;
-        notifyListeners();
+    Timer(const Duration(milliseconds: 520), () {
+      if (switchingTrack || buffering) return;
+      if (!identical(previousCoverBytes, keep) &&
+          previousCoverBytes?.length != keep?.length) {
+        return;
       }
+      previousCoverBytes = null;
+      notifyListeners();
     });
   }
 
@@ -537,6 +581,7 @@ class PlayerController extends ChangeNotifier {
     fileFormat = null;
     audioBitrate = null;
     _stableBitrate = null;
+    cacheSpeedBps = 0;
     sampleRate = null;
     _moduleDuration = null;
     moduleChannelCount = 2;
@@ -576,6 +621,7 @@ class PlayerController extends ChangeNotifier {
       switchingTrack = false;
       buffering = false;
       notifyListeners();
+      _finishCoverTransition();
       unawaited(_pushMediaSession());
       unawaited(persistSession());
       unawaited(_prefetchAround());
@@ -587,6 +633,7 @@ class PlayerController extends ChangeNotifier {
       buffering = false;
       switchingTrack = false;
       notifyListeners();
+      _finishCoverTransition();
       rethrow;
     }
   }
@@ -803,8 +850,9 @@ class PlayerController extends ChangeNotifier {
     final title = _meta('title');
     final artist = _meta('artist');
     final album = _meta('album');
-    final nextTitle =
-        (title.isNotEmpty && title != fileNameOf(track.path)) ? title : null;
+    final nextTitle = (title.isNotEmpty && title != fileNameOf(track.path))
+        ? title
+        : null;
     final nextArtist = artist.isNotEmpty ? artist : null;
     final nextAlbum = album.isNotEmpty ? album : null;
     if (nextTitle == null && nextArtist == null && nextAlbum == null) return;
@@ -859,6 +907,7 @@ class PlayerController extends ChangeNotifier {
       metadata = {};
       fileFormat = null;
       _stableBitrate = null;
+      cacheSpeedBps = 0;
       audioBitrate = null;
       sampleRate = null;
       position = Duration.zero;
@@ -953,19 +1002,30 @@ class PlayerController extends ChangeNotifier {
     final i = index;
     if (i < 0 || i >= queue.length) return;
     final cur = queue[i];
-    // HTTPS: stream-only — warm next cover, never download full audio.
     if (cur.protocol == ServerProtocol.https) {
-      final next = i + 1 < queue.length ? queue[i + 1] : null;
-      if (next != null) {
-        unawaited(_covers.coverForTrack(next));
+      for (var step = 1; step <= 2; step++) {
+        final next = i + step;
+        if (next >= queue.length) break;
+        final track = queue[next];
+        unawaited(_covers.coverForTrack(track));
+        unawaited(_warmHttpsStream(track));
       }
       return;
     }
-    await _prefetch.prefetchUpcoming(
-      queue: queue,
-      currentIndex: i,
-      count: 4,
-    );
+    await _prefetch.prefetchUpcoming(queue: queue, currentIndex: i, count: 4);
+  }
+
+  Future<void> _warmHttpsStream(TrackItem track) async {
+    try {
+      final server = await _servers.getServer(track.serverId);
+      if (server == null || !server.isHttps) return;
+      final password = await _servers.passwordFor(server.id);
+      await _uriBuilder.https.warmStream(
+        server: server,
+        trackPathOrId: track.path,
+        password: password,
+      );
+    } catch (_) {}
   }
 
   Future<void> playPause() async {
@@ -1352,7 +1412,20 @@ class PlayerController extends ChangeNotifier {
     if (_stableBitrate != null && _stableBitrate! > 0) {
       parts.add('${_stableBitrate!.round()} kbps');
     }
+    if (isCurrentHttps && cacheSpeedBps > 0) {
+      parts.add(_formatCacheSpeed(cacheSpeedBps));
+    }
     return parts.join(' · ');
+  }
+
+  String _formatCacheSpeed(double bytesPerSec) {
+    if (bytesPerSec >= 1024 * 1024) {
+      return '${(bytesPerSec / (1024 * 1024)).toStringAsFixed(1)} MB/s';
+    }
+    if (bytesPerSec >= 1024) {
+      return '${(bytesPerSec / 1024).toStringAsFixed(0)} KB/s';
+    }
+    return '${bytesPerSec.round()} B/s';
   }
 
   String get displayFileName {

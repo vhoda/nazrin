@@ -15,6 +15,7 @@ class CoverArtView extends StatelessWidget {
     this.fallbackColor = AppTheme.missingCover,
     this.formatBadge,
     this.allowPreviousBlur = true,
+    this.loading = false,
   });
 
   final List<int>? bytes;
@@ -22,12 +23,11 @@ class CoverArtView extends StatelessWidget {
   final double size;
   final double borderRadius;
   final Color fallbackColor;
-
-  /// Extension without or with dot, e.g. `flac` / `.xm`.
   final String? formatBadge;
-
-  /// When false (modules), skip blurred previous art and show solid fallback + pill.
   final bool allowPreviousBlur;
+
+  /// Show spinner overlay while the next cover / track settles.
+  final bool loading;
 
   @override
   Widget build(BuildContext context) {
@@ -38,16 +38,17 @@ class CoverArtView extends StatelessWidget {
 
     final current = asBytes(bytes);
     final previous = allowPreviousBlur ? asBytes(previousBytes) : null;
-    final showBadge =
-        current == null &&
+    final showBadge = current == null &&
         previous == null &&
+        !loading &&
         (formatBadge != null && formatBadge!.trim().isNotEmpty);
     final badge = _normalizeBadge(formatBadge);
     final showBlur = previous != null;
     final noteSize = (size * 0.28).clamp(18.0, 96.0);
     final pad = (size * 0.06).clamp(6.0, 16.0);
-    final blurSigma = size > 120 ? 12.0 : 7.0;
+    final blurSigma = size > 120 ? 14.0 : 8.0;
     final cacheW = size > 120 ? 512 : 128;
+    final waiting = loading || (current == null && showBlur);
 
     return RepaintBoundary(
       child: Material(
@@ -64,54 +65,31 @@ class CoverArtView extends StatelessWidget {
               const ColoredBox(color: AppTheme.missingCover),
               if (fallbackColor != AppTheme.missingCover)
                 ColoredBox(color: fallbackColor),
-              // Blurred previous: fades out as the new cover arrives.
+              // Blurred previous stays visible the whole time we're waiting.
               if (showBlur)
-                AnimatedOpacity(
-                  opacity: current == null ? 1 : 0,
-                  duration: const Duration(milliseconds: 420),
-                  curve: Curves.easeOutCubic,
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      ImageFiltered(
-                        imageFilter: ImageFilter.blur(
-                          sigmaX: blurSigma,
-                          sigmaY: blurSigma,
-                          tileMode: TileMode.decal,
-                        ),
-                        child: Image.memory(
-                          previous,
-                          fit: BoxFit.cover,
-                          width: size,
-                          height: size,
-                          gaplessPlayback: true,
-                          filterQuality: FilterQuality.low,
-                          cacheWidth: size > 120 ? 256 : 96,
-                        ),
-                      ),
-                      ColoredBox(color: Colors.black.withValues(alpha: 0.22)),
-                    ],
+                ImageFiltered(
+                  imageFilter: ImageFilter.blur(
+                    sigmaX: blurSigma,
+                    sigmaY: blurSigma,
+                    tileMode: TileMode.decal,
+                  ),
+                  child: Image.memory(
+                    previous,
+                    fit: BoxFit.cover,
+                    width: size,
+                    height: size,
+                    gaplessPlayback: true,
+                    filterQuality: FilterQuality.low,
+                    cacheWidth: size > 120 ? 256 : 96,
                   ),
                 ),
-              // New cover: fade + slight scale in from blur.
-              AnimatedSwitcher(
+              if (showBlur)
+                ColoredBox(color: Colors.black.withValues(alpha: 0.28)),
+              // New cover fades in over the blur.
+              AnimatedOpacity(
+                opacity: current != null && !loading ? 1 : 0,
                 duration: const Duration(milliseconds: 480),
-                switchInCurve: Curves.easeOutCubic,
-                switchOutCurve: Curves.easeInCubic,
-                transitionBuilder: (child, animation) {
-                  final curved = CurvedAnimation(
-                    parent: animation,
-                    curve: Curves.easeOutCubic,
-                    reverseCurve: Curves.easeInCubic,
-                  );
-                  return FadeTransition(
-                    opacity: curved,
-                    child: ScaleTransition(
-                      scale: Tween<double>(begin: 1.04, end: 1).animate(curved),
-                      child: child,
-                    ),
-                  );
-                },
+                curve: Curves.easeOutCubic,
                 child: current != null
                     ? Image.memory(
                         current,
@@ -123,19 +101,27 @@ class CoverArtView extends StatelessWidget {
                         filterQuality: FilterQuality.medium,
                         cacheWidth: cacheW,
                       )
-                    : (!showBlur
-                        ? KeyedSubtree(
-                            key: const ValueKey('empty'),
-                            child: Center(
-                              child: Icon(
-                                Icons.music_note_rounded,
-                                color: Colors.white38,
-                                size: noteSize,
-                              ),
-                            ),
-                          )
-                        : const SizedBox.shrink(key: ValueKey('waiting'))),
+                    : const SizedBox.shrink(),
               ),
+              if (!showBlur && current == null)
+                Center(
+                  child: Icon(
+                    Icons.music_note_rounded,
+                    color: Colors.white38,
+                    size: noteSize,
+                  ),
+                ),
+              if (waiting)
+                Center(
+                  child: SizedBox(
+                    width: size > 120 ? 36 : 22,
+                    height: size > 120 ? 36 : 22,
+                    child: CircularProgressIndicator(
+                      strokeWidth: size > 120 ? 3 : 2.2,
+                      color: AppTheme.playerPrimarySoft,
+                    ),
+                  ),
+                ),
               if (showBadge && badge.isNotEmpty)
                 Positioned(
                   right: pad,

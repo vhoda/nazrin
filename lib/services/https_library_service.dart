@@ -172,4 +172,23 @@ class HttpsLibraryService {
     if (res.bodyBytes.isEmpty) return null;
     return res.bodyBytes;
   }
+
+  /// Prefetch first ~256 KB via Range so skip → play is faster.
+  Future<void> warmStream({
+    required ServerConfig server,
+    required String trackPathOrId,
+    required String password,
+  }) async {
+    final id = _trackId(trackPathOrId);
+    final headers = _headers(server, password);
+    headers['Range'] = 'bytes=0-262143';
+    final res = await _client
+        .get(
+          _uri(server, '/v1/library/tracks/$id/stream'),
+          headers: headers,
+        )
+        .timeout(const Duration(seconds: 12));
+    // Drain a little so the edge/CDN keeps the object warm; ignore body.
+    if (res.bodyBytes.length > 64) return;
+  }
 }

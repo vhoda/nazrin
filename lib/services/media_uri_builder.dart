@@ -10,6 +10,8 @@ class MediaUriBuilder {
   final FtpRangeProxy _proxy;
   final HttpsLibraryService _https;
 
+  HttpsLibraryService get https => _https;
+
   Future<Uri> build({
     required ServerConfig server,
     required String password,

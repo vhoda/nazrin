@@ -43,6 +43,9 @@ class AppStrings {
   String get save => _es ? 'Guardar' : 'Save';
   String get edit => _es ? 'Editar' : 'Edit';
   String get delete => _es ? 'Eliminar' : 'Delete';
+  String get cancel => _es ? 'Cancelar' : 'Cancel';
+  String get confirm => _es ? 'Confirmar' : 'Confirm';
+  String get areYouSure => _es ? '¿Estás seguro?' : 'Are you sure?';
   String get retry => _es ? 'Reintentar' : 'Retry';
   String get testConnection => _es ? 'Probar conexión' : 'Test connection';
   String get connectionOk => _es ? 'Conexión correcta' : 'Connection successful';

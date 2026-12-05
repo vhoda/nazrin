@@ -7,6 +7,7 @@ import '../services/local_folder_picker.dart';
 import '../state/app_state.dart';
 import '../widgets/add_library_sheet.dart';
 import '../widgets/app_page_route.dart';
+import '../widgets/confirm_dialog.dart';
 import '../widgets/inset_group.dart';
 import '../widgets/large_title.dart';
 import '../widgets/top_toast.dart';
@@ -94,8 +95,20 @@ class ServersScreen extends StatelessWidget {
                       trailing: PopupMenuButton<String>(
                         onSelected: (value) async {
                           if (value == 'edit') {
+                            final ok = await confirmAction(
+                              context,
+                              title: s.editServer,
+                              message: s.areYouSure,
+                            );
+                            if (!ok || !context.mounted) return;
                             await _edit(context, server: server);
                           } else if (value == 'delete') {
+                            final ok = await confirmAction(
+                              context,
+                              title: s.delete,
+                              message: s.areYouSure,
+                            );
+                            if (!ok || !context.mounted) return;
                             await state.serverRepository
                                 .deleteServer(server.id);
                             await state.refresh();

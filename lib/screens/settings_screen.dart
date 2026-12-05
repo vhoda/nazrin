@@ -6,6 +6,7 @@ import '../services/module_settings.dart';
 import '../services/player_controller.dart';
 import '../state/app_state.dart';
 import '../theme/app_theme.dart';
+import '../widgets/confirm_dialog.dart';
 import '../widgets/inset_group.dart';
 import '../widgets/large_title.dart';
 import '../widgets/top_toast.dart';
@@ -69,7 +70,7 @@ class SettingsScreen extends StatelessWidget {
               ),
               InsetTile(
                 title: s.appVersion,
-                subtitle: '1.3.5',
+                subtitle: '1.3.8',
                 leading: CircleAvatar(
                   backgroundColor:
                       AppTheme.playerPrimary.withValues(alpha: 0.25),
@@ -153,6 +154,12 @@ class ContenedorPlayback extends StatelessWidget {
                 subtitle: s.stopPlaybackHint,
                 leading: const Icon(Icons.stop_circle_outlined),
                 onTap: () async {
+                  final ok = await confirmAction(
+                    context,
+                    title: s.stopPlayback,
+                    message: s.areYouSure,
+                  );
+                  if (!ok || !context.mounted) return;
                   await player.stopAndClearQueue();
                   if (context.mounted) {
                     TopToast.show(
@@ -273,6 +280,12 @@ class ContenedorStorage extends StatelessWidget {
                 subtitle: s.clearCacheHint,
                 leading: const Icon(Icons.cleaning_services_rounded),
                 onTap: () async {
+                  final ok = await confirmAction(
+                    context,
+                    title: s.clearCache,
+                    message: s.areYouSure,
+                  );
+                  if (!ok || !context.mounted) return;
                   await player.clearCaches();
                   if (context.mounted) {
                     TopToast.show(
@@ -288,6 +301,12 @@ class ContenedorStorage extends StatelessWidget {
                 subtitle: s.clearHistoryHint,
                 leading: const Icon(Icons.delete_outline_rounded),
                 onTap: () async {
+                  final ok = await confirmAction(
+                    context,
+                    title: s.clearHistory,
+                    message: s.areYouSure,
+                  );
+                  if (!ok || !context.mounted) return;
                   await state.clearHistory();
                   if (context.mounted) {
                     TopToast.show(
@@ -340,6 +359,12 @@ class ContenedorLibrary extends StatelessWidget {
             subtitle: s.refreshCoversHint,
             leading: const Icon(Icons.image_search_rounded),
             onTap: () async {
+              final ok = await confirmAction(
+                context,
+                title: s.refreshCovers,
+                message: s.areYouSure,
+              );
+              if (!ok || !context.mounted) return;
               await player.refreshCovers();
               if (context.mounted) {
                 TopToast.show(
@@ -354,7 +379,15 @@ class ContenedorLibrary extends StatelessWidget {
             title: s.refreshData,
             subtitle: s.refreshDataHint,
             leading: const Icon(Icons.refresh_rounded),
-            onTap: () => state.refresh(),
+            onTap: () async {
+              final ok = await confirmAction(
+                context,
+                title: s.refreshData,
+                message: s.areYouSure,
+              );
+              if (!ok || !context.mounted) return;
+              await state.refresh();
+            },
           ),
         ],
       ),

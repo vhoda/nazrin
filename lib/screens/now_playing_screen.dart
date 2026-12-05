@@ -85,14 +85,9 @@ class NowPlayingScreen extends StatelessWidget {
     final player = context.read<PlayerController>();
     final s = AppStrings.of(context);
     final scheme = Theme.of(context).colorScheme;
-    final trackKey = context.select(
-      (PlayerController p) => p.current?.id ?? p.lastPlayed?.id ?? 'none',
-    );
     final settling = context.select(
       (PlayerController p) => p.switchingTrack || p.buffering,
     );
-    final switchingTrack =
-        context.select((PlayerController p) => p.switchingTrack);
     final isModule = context.select((PlayerController p) => p.isCurrentModule);
     final titleRaw = context.select((PlayerController p) => p.displayTitle);
     final title = titleRaw.isEmpty ? s.nothingPlaying : titleRaw;
@@ -145,7 +140,7 @@ class NowPlayingScreen extends StatelessWidget {
           title: Row(
             children: [
               Flexible(child: Text(s.nowPlaying)),
-              if (switchingTrack) ...[
+              if (settling) ...[
                 const SizedBox(width: 10),
                 const SizedBox(
                   width: 16,
@@ -196,10 +191,11 @@ class NowPlayingScreen extends StatelessWidget {
                                 size: coverSize,
                                 borderRadius: 28,
                                 fallbackColor: AppTheme.missingCover,
-                                // Never flash the format pill over blur while loading.
+                                loading: settling && !isModule,
                                 formatBadge: (!isModule &&
                                         !hasCover &&
-                                        previousCover == null)
+                                        previousCover == null &&
+                                        !settling)
                                     ? formatBadge
                                     : null,
                                 allowPreviousBlur: !isModule,
@@ -210,7 +206,6 @@ class NowPlayingScreen extends StatelessWidget {
                 ),
                 const SizedBox(height: 28),
                 Column(
-                  key: ValueKey('meta-$trackKey'),
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     if (settling && titleRaw.isEmpty)
@@ -229,9 +224,9 @@ class NowPlayingScreen extends StatelessWidget {
                     const SizedBox(height: 8),
                     if (showArtistPlaceholder)
                       const MetaPlaceholder(widthFactor: 0.42, height: 18)
-                    else if (artist.isNotEmpty)
+                    else if (artist.isNotEmpty || settling)
                       OdometerMarquee(
-                        text: artist,
+                        text: artist.isEmpty && settling ? ' ' : artist,
                         textAlign: TextAlign.start,
                         height: 22,
                         style: Theme.of(context).textTheme.titleMedium?.copyWith(
@@ -241,13 +236,13 @@ class NowPlayingScreen extends StatelessWidget {
                             ),
                       ),
                     if (!isModule &&
-                        (album.isNotEmpty || showAlbumPlaceholder)) ...[
+                        (album.isNotEmpty || showAlbumPlaceholder || settling)) ...[
                       const SizedBox(height: 4),
                       if (showAlbumPlaceholder)
                         const MetaPlaceholder(widthFactor: 0.32, height: 14)
                       else
                         OdometerMarquee(
-                          text: album,
+                          text: album.isEmpty && settling ? ' ' : album,
                           textAlign: TextAlign.start,
                           height: 20,
                           style: Theme.of(context).textTheme.bodyMedium
