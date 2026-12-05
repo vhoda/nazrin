@@ -19,6 +19,7 @@ import 'module_live_engine.dart';
 import 'module_probe.dart';
 import 'module_settings.dart';
 import 'module_transcoder.dart';
+import 'openmpt/openmpt_player.dart';
 import 'queue_prefetch_service.dart';
 
 typedef PlayerErrorCallback = void Function(String message);
@@ -79,17 +80,34 @@ class PlayerController extends ChangeNotifier {
   CoverVisualMode coverVisualMode = CoverVisualMode.artwork;
   int _navToken = 0;
   ModuleLiveSession? _liveModule;
+  OpenmptEngine? _openmpt;
   bool _advancingLive = false;
   bool _liveSeeking = false;
   Duration? _moduleDuration;
   int moduleChannelCount = 2;
+  VoidCallback? _moduleSettingsListener;
 
   TrackItem? get current =>
       index >= 0 && index < queue.length ? queue[index] : null;
 
-  bool get isLiveModule => _liveModule != null;
+  bool get isLiveModule => _liveModule != null || _openmpt != null;
 
   Stream<PcmFrame>? get pcmStream => _player?.stream.pcm;
+
+  Stream<ModuleChannelScopes>? get moduleChannelScopes =>
+      _openmpt?.channelScopes;
+
+  List<bool> get moduleMutedChannels =>
+      _openmpt?.mutedChannels ?? const <bool>[];
+
+  bool get moduleMuteSupported => _openmpt?.supportsMute ?? false;
+
+  void toggleModuleChannelMute(int channel) {
+    final eng = _openmpt;
+    if (eng == null) return;
+    eng.toggleMute(channel);
+    notifyListeners();
+  }
 
   void setCoverVisualMode(CoverVisualMode mode) {
     if (coverVisualMode == mode) return;
@@ -134,11 +152,19 @@ class PlayerController extends ChangeNotifier {
 
   Future<void> _stopLiveModule({bool abort = true}) async {
     final live = _liveModule;
+    final openmpt = _openmpt;
     _liveModule = null;
-    if (live == null) return;
-    try {
-      await live.stop(abortPlayback: abort);
-    } catch (_) {}
+    _openmpt = null;
+    if (live != null) {
+      try {
+        await live.stop(abortPlayback: abort);
+      } catch (_) {}
+    }
+    if (openmpt != null) {
+      try {
+        await openmpt.stop(abortPlayback: abort);
+      } catch (_) {}
+    }
   }
 
   TrackItem? get footerTrack => current ?? lastPlayed;
@@ -149,7 +175,13 @@ class PlayerController extends ChangeNotifier {
     if (_player != null) return;
     await _proxy.ensureStarted();
     unawaited(ModuleTranscoder.ensureReady());
-    unawaited(ModuleSettings.instance.ensureLoaded());
+    await ModuleSettings.instance.ensureLoaded();
+    _moduleSettingsListener ??= () {
+      final eng = _openmpt;
+      if (eng == null) return;
+      eng.setInterpolation(ModuleSettings.instance.interpolation);
+    };
+    ModuleSettings.instance.addListener(_moduleSettingsListener!);
     _player = Player();
     _player!.setLogLevel(LogLevel.warn);
     await _player!.setMediaSession(const MediaSession());
@@ -187,13 +219,24 @@ class PlayerController extends ChangeNotifier {
       _player!.stream.position.listen((value) {
         if (_liveSeeking) return;
         final live = _liveModule;
-        if (live == null) {
+        final openmpt = _openmpt;
+        if (live == null && openmpt == null) {
           position = value;
         } else {
-          // songLoop restarts seekOffset at 0; keep bar within probed length.
-          final raw = live.seekOffset + value;
+          final offset = openmpt?.seekOffset ?? live!.seekOffset;
+          final raw = offset + value;
           final cap = _moduleDuration;
-          if (cap != null && cap > Duration.zero && raw > cap) {
+          if (cap != null &&
+              cap > Duration.zero &&
+              openmpt?.songLoop == true &&
+              raw > cap) {
+            position = Duration(
+              milliseconds: raw.inMilliseconds % cap.inMilliseconds,
+            );
+          } else if (cap != null &&
+              cap > Duration.zero &&
+              live?.songLoop == true &&
+              raw > cap) {
             position = Duration(
               milliseconds: raw.inMilliseconds % cap.inMilliseconds,
             );
@@ -205,14 +248,14 @@ class PlayerController extends ChangeNotifier {
         notifyListeners();
       }),
       _player!.stream.duration.listen((value) {
-        final live = _liveModule;
-        if (live != null) {
-          // Prefer probed module length — never the growing PCM buffer.
-          final probed = _moduleDuration;
+        if (_liveModule != null || _openmpt != null) {
+          final probed = _moduleDuration ?? _openmpt?.duration;
           if (probed != null && probed > Duration.zero) {
             duration = probed;
           } else if (value > duration) {
-            duration = live.seekOffset + value;
+            final offset =
+                _openmpt?.seekOffset ?? _liveModule?.seekOffset ?? Duration.zero;
+            duration = offset + value;
           }
         } else {
           duration = value;
@@ -223,9 +266,14 @@ class PlayerController extends ChangeNotifier {
         notifyListeners();
       }),
       _player!.stream.completed.listen((done) {
-        if (!done || _liveModule == null || _advancingLive) return;
-        // songLoop keeps the PCM source open; completed only fires when loop is off.
-        if (_liveModule?.songLoop == true) return;
+        if (!done || _advancingLive) return;
+        if (_openmpt != null) {
+          if (_openmpt!.songLoop) return;
+          unawaited(_onLiveModuleCompleted());
+          return;
+        }
+        if (_liveModule == null) return;
+        if (_liveModule!.songLoop) return;
         unawaited(_onLiveModuleCompleted());
       }),
       _player!.stream.loop.listen((value) {
@@ -233,6 +281,10 @@ class PlayerController extends ChangeNotifier {
         final live = _liveModule;
         if (live != null) {
           live.songLoop = value == Loop.file;
+        }
+        final openmpt = _openmpt;
+        if (openmpt != null) {
+          openmpt.songLoop = value == Loop.file;
         }
         notifyListeners();
       }),
@@ -509,6 +561,30 @@ class PlayerController extends ChangeNotifier {
     }();
 
     try {
+      // Prefer direct OpenMPT FFI (restart position, live interp, per-channel).
+      if (isModuleFile(local.path) && !isChipFile(local.path)) {
+        final eng = await OpenmptEngine.tryStart(
+          player: _player!,
+          moduleFile: local,
+          extras: extras,
+          play: play,
+          startAt: cappedStart,
+          songLoop: loop == Loop.file,
+        );
+        if (eng != null) {
+          _openmpt = eng;
+          moduleChannelCount = eng.channelCount;
+          if (eng.duration > Duration.zero) {
+            _moduleDuration = eng.duration;
+            duration = eng.duration;
+          }
+          if (gen != _playGeneration) {
+            await _stopLiveModule();
+          }
+          return;
+        }
+      }
+
       _liveModule = await ModuleLiveEngine.start(
         player: _player!,
         moduleFile: local,
@@ -533,13 +609,12 @@ class PlayerController extends ChangeNotifier {
   }
 
   Future<void> _onLiveModuleCompleted() async {
-    if (_advancingLive || _liveModule == null) return;
+    if (_advancingLive || (_liveModule == null && _openmpt == null)) return;
     _advancingLive = true;
     try {
       if (loop == Loop.file) {
         final track = current;
         if (track == null) return;
-        // Re-open with songLoop so order/pattern restart stays in-engine.
         await playTracks(queue, startIndex: index, play: true);
         return;
       }
@@ -601,7 +676,7 @@ class PlayerController extends ChangeNotifier {
   Future<void> _ensurePlaylistAhead(int gen) async {
     if (_player == null || queue.isEmpty || index < 0) return;
     // Live module PCM cannot be prefetched into the mpv playlist.
-    if (_liveModule != null || needsWavTranscode(queue[index].path)) return;
+    if (isLiveModule || needsWavTranscode(queue[index].path)) return;
     try {
       final loadedPaths = <String>{};
       final items = _player!.state.playback.playlist.items;
@@ -731,9 +806,9 @@ class PlayerController extends ChangeNotifier {
   }
 
   Future<void> seek(Duration value) async {
-    final live = _liveModule;
     final track = current;
-    if (live != null && track != null && needsWavTranscode(track.path)) {
+    final isLive = _liveModule != null || _openmpt != null;
+    if (isLive && track != null && needsWavTranscode(track.path)) {
       if (_liveSeeking) return;
       var target = value < Duration.zero ? Duration.zero : value;
       final cap = _moduleDuration ?? duration;
@@ -1048,7 +1123,9 @@ class PlayerController extends ChangeNotifier {
     final parts = <String>[];
     if (displayFormat.isNotEmpty) parts.add(displayFormat);
     if (isCurrentModule) {
-      if (_liveModule != null) parts.add('live PCM');
+      if (isLiveModule) {
+        parts.add(_openmpt != null ? 'OpenMPT' : 'live PCM');
+      }
       if (sampleRate != null) {
         final khz = sampleRate! >= 1000
             ? '${(sampleRate! / 1000).toStringAsFixed(sampleRate! % 1000 == 0 ? 0 : 1)} kHz'

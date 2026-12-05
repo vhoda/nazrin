@@ -165,6 +165,11 @@ class NowPlayingScreen extends StatelessWidget {
                               borderRadius: 28,
                               moduleMode: player.isCurrentModule,
                               channelCount: player.moduleChannelCount,
+                              moduleScopes: player.moduleChannelScopes,
+                              mutedChannels: player.moduleMutedChannels,
+                              onToggleMute: player.isCurrentModule
+                                  ? player.toggleModuleChannelMute
+                                  : null,
                             )
                           : Hero(
                               tag: 'nazrin-cover',

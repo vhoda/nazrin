@@ -33,6 +33,15 @@ enum OpenmptInterpolation {
         OpenmptInterpolation.sinc8 => '8-tap-sinc',
       };
 
+  /// OPENMPT_MODULE_RENDER_INTERPOLATIONFILTER_LENGTH value.
+  int get filterLength => switch (this) {
+        OpenmptInterpolation.defaultFilter => 0,
+        OpenmptInterpolation.none => 1,
+        OpenmptInterpolation.linear => 2,
+        OpenmptInterpolation.cubic => 4,
+        OpenmptInterpolation.sinc8 => 8,
+      };
+
   static OpenmptInterpolation fromName(String? name) =>
       OpenmptInterpolation.values.firstWhere(
         (e) => e.name == name,

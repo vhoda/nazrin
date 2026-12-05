@@ -30,6 +30,7 @@ dependencies:
   ffmpeg_kit_extended_flutter: 1.0.2
   file_picker: ^13.4.1
   saf: ^2.1.2
+  ffi: ^2.2.0
 
 dev_dependencies:
   flutter_test:

@@ -1,16 +1,19 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:flutter/scheduler.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mpv_audio_kit/mpv_audio_kit.dart';
 
+import '../services/openmpt/openmpt_player.dart';
 import '../theme/app_theme.dart';
 
-/// Oscilloscope fed from mpv PCM.
+/// Oscilloscope fed from mpv PCM and/or OpenMPT channel scopes.
 ///
 /// Non-modules: master stereo (L/R).
-/// Modules: one independent lane per tracker channel ([channelCount]).
+/// Modules: tracker-style squares per channel (tap = mute), like classic
+/// module players.
 class OscilloscopeView extends StatefulWidget {
   const OscilloscopeView({
     super.key,
@@ -19,25 +22,31 @@ class OscilloscopeView extends StatefulWidget {
     this.borderRadius = 28,
     this.channelCount = 2,
     this.moduleMode = false,
+    this.moduleScopes,
+    this.mutedChannels,
+    this.onToggleMute,
   });
 
   final Stream<PcmFrame> pcm;
   final double size;
   final double borderRadius;
-
-  /// Pattern/channel count for modules (ignored when [moduleMode] is false).
   final int channelCount;
   final bool moduleMode;
+  final Stream<ModuleChannelScopes>? moduleScopes;
+  final List<bool>? mutedChannels;
+  final ValueChanged<int>? onToggleMute;
 
   @override
   State<OscilloscopeView> createState() => _OscilloscopeViewState();
 }
 
 class _OscilloscopeViewState extends State<OscilloscopeView> {
-  StreamSubscription<PcmFrame>? _sub;
+  StreamSubscription<PcmFrame>? _pcmSub;
+  StreamSubscription<ModuleChannelScopes>? _scopeSub;
   List<double> _left = const [];
   List<double> _right = const [];
-  List<List<double>> _channels = const [];
+  List<Float32List> _waves = const [];
+  List<bool> _muted = const [];
   bool _scheduled = false;
 
   int get _laneCount {
@@ -48,6 +57,9 @@ class _OscilloscopeViewState extends State<OscilloscopeView> {
   @override
   void initState() {
     super.initState();
+    _muted = List<bool>.from(
+      widget.mutedChannels ?? List<bool>.filled(_laneCount, false),
+    );
     _listen();
   }
 
@@ -55,71 +67,55 @@ class _OscilloscopeViewState extends State<OscilloscopeView> {
   void didUpdateWidget(covariant OscilloscopeView oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.pcm != widget.pcm ||
+        oldWidget.moduleScopes != widget.moduleScopes ||
         oldWidget.moduleMode != widget.moduleMode ||
         oldWidget.channelCount != widget.channelCount) {
-      _sub?.cancel();
+      _pcmSub?.cancel();
+      _scopeSub?.cancel();
       _listen();
     }
   }
 
   void _listen() {
-    _sub = widget.pcm.listen((frame) {
+    if (widget.moduleMode && widget.moduleScopes != null) {
+      _scopeSub = widget.moduleScopes!.listen((snap) {
+        _waves = snap.waves;
+        _muted = snap.muted;
+        _schedulePaint();
+      });
+      return;
+    }
+
+    _pcmSub = widget.pcm.listen((frame) {
       final ch = math.max(1, frame.channels);
       final per = frame.samplesPerChannel;
       if (per <= 0) return;
       final step = math.max(1, per ~/ 160);
-
-      if (!widget.moduleMode) {
-        final left = <double>[];
-        final right = <double>[];
-        for (var i = 0; i < per; i += step) {
-          left.add(frame.samples[i * ch]);
-          right.add(ch > 1 ? frame.samples[i * ch + 1] : frame.samples[i * ch]);
-        }
-        _left = left;
-        _right = right;
-        _channels = const [];
-      } else {
-        // OpenMPT → stereo mix only via FFmpeg. Build one lane per tracker
-        // channel by projecting the mix onto independent phase bases so each
-        // pista keeps its own live scope (classic multi-channel tracker view).
-        final lanes = _laneCount;
-        final out = List.generate(lanes, (_) => <double>[]);
-        for (var i = 0; i < per; i += step) {
-          final l = frame.samples[i * ch];
-          final r = ch > 1 ? frame.samples[i * ch + 1] : l;
-          final mid = (l + r) * 0.5;
-          final side = (l - r) * 0.5;
-          for (var c = 0; c < lanes; c++) {
-            final phase = (c / lanes) * math.pi * 2;
-            // Stagger sample window so adjacent pistas don't mirror exactly.
-            final idx = (i + c * 3) % per;
-            final ll = frame.samples[idx * ch];
-            final rr = ch > 1 ? frame.samples[idx * ch + 1] : ll;
-            final m = (ll + rr) * 0.5;
-            final s = (ll - rr) * 0.5;
-            final v = m * math.cos(phase) + s * math.sin(phase);
-            // Blend a touch of mid/side so quiet channels still move.
-            out[c].add((v * 0.85 + mid * 0.1 + side * 0.05).clamp(-1.0, 1.0));
-          }
-        }
-        _channels = out;
-        _left = const [];
-        _right = const [];
+      final left = <double>[];
+      final right = <double>[];
+      for (var i = 0; i < per; i += step) {
+        left.add(frame.samples[i * ch]);
+        right.add(ch > 1 ? frame.samples[i * ch + 1] : frame.samples[i * ch]);
       }
+      _left = left;
+      _right = right;
+      _schedulePaint();
+    });
+  }
 
-      if (_scheduled) return;
-      _scheduled = true;
-      SchedulerBinding.instance.addPostFrameCallback((_) {
-        _scheduled = false;
-        if (mounted) setState(() {});
-      });
+  void _schedulePaint() {
+    if (_scheduled) return;
+    _scheduled = true;
+    SchedulerBinding.instance.addPostFrameCallback((_) {
+      _scheduled = false;
+      if (mounted) setState(() {});
     });
   }
 
   @override
   void dispose() {
-    _sub?.cancel();
+    _pcmSub?.cancel();
+    _scopeSub?.cancel();
     super.dispose();
   }
 
@@ -128,15 +124,16 @@ class _OscilloscopeViewState extends State<OscilloscopeView> {
     return ClipRRect(
       borderRadius: BorderRadius.circular(widget.borderRadius),
       child: ColoredBox(
-        color: AppTheme.missingCover,
+        color: const Color(0xFF0E0E10),
         child: SizedBox(
           width: widget.size,
           height: widget.size,
           child: widget.moduleMode
-              ? _ModuleScopes(
-                  channels: _channels,
+              ? _ModuleChannelGrid(
                   laneCount: _laneCount,
-                  size: widget.size,
+                  waves: _waves,
+                  muted: _muted,
+                  onToggleMute: widget.onToggleMute,
                 )
               : CustomPaint(
                   painter: _ScopePainter(left: _left, right: _right),
@@ -148,60 +145,54 @@ class _OscilloscopeViewState extends State<OscilloscopeView> {
   }
 }
 
-class _ModuleScopes extends StatelessWidget {
-  const _ModuleScopes({
-    required this.channels,
+class _ModuleChannelGrid extends StatelessWidget {
+  const _ModuleChannelGrid({
     required this.laneCount,
-    required this.size,
+    required this.waves,
+    required this.muted,
+    required this.onToggleMute,
   });
 
-  final List<List<double>> channels;
   final int laneCount;
-  final double size;
+  final List<Float32List> waves;
+  final List<bool> muted;
+  final ValueChanged<int>? onToggleMute;
 
   @override
   Widget build(BuildContext context) {
     final lanes = math.max(1, laneCount);
-    return ListView.builder(
-      padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 10),
-      itemCount: lanes,
-      itemBuilder: (context, index) {
-        final samples =
-            index < channels.length ? channels[index] : const <double>[];
-        final hue = (index * 37) % 360;
-        final color = HSLColor.fromAHSL(
-          1,
-          hue.toDouble(),
-          0.55,
-          0.62,
-        ).toColor();
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        const pad = 8.0;
+        const gap = 6.0;
+        final cols = lanes <= 4
+            ? 2
+            : lanes <= 9
+                ? 3
+                : 4;
+        final rows = (lanes / cols).ceil();
+        final cellW = (constraints.maxWidth - pad * 2 - gap * (cols - 1)) / cols;
+        final cellH =
+            (constraints.maxHeight - pad * 2 - gap * (rows - 1)) / rows;
+
         return Padding(
-          padding: const EdgeInsets.symmetric(vertical: 3),
-          child: SizedBox(
-            height: math.max(28.0, (size - 24) / math.min(lanes, 12)),
-            child: Row(
-              children: [
+          padding: const EdgeInsets.all(pad),
+          child: Wrap(
+            spacing: gap,
+            runSpacing: gap,
+            children: [
+              for (var i = 0; i < lanes; i++)
                 SizedBox(
-                  width: 34,
-                  child: Text(
-                    '${index + 1}',
-                    textAlign: TextAlign.center,
-                    style: TextStyle(
-                      color: color.withValues(alpha: 0.9),
-                      fontSize: 11,
-                      fontWeight: FontWeight.w700,
-                      fontFeatures: const [FontFeature.tabularFigures()],
-                    ),
+                  width: cellW,
+                  height: cellH,
+                  child: _ChannelPad(
+                    index: i,
+                    samples: i < waves.length ? waves[i] : null,
+                    muted: i < muted.length ? muted[i] : false,
+                    onTap: onToggleMute == null ? null : () => onToggleMute!(i),
                   ),
                 ),
-                Expanded(
-                  child: CustomPaint(
-                    painter: _ChannelPainter(samples: samples, color: color),
-                    size: Size.infinite,
-                  ),
-                ),
-              ],
-            ),
+            ],
           ),
         );
       },
@@ -209,10 +200,87 @@ class _ModuleScopes extends StatelessWidget {
   }
 }
 
+class _ChannelPad extends StatelessWidget {
+  const _ChannelPad({
+    required this.index,
+    required this.samples,
+    required this.muted,
+    required this.onTap,
+  });
+
+  final int index;
+  final Float32List? samples;
+  final bool muted;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(6),
+        child: Ink(
+          decoration: BoxDecoration(
+            color: muted ? const Color(0xFF3A1010) : const Color(0xFF161618),
+            borderRadius: BorderRadius.circular(6),
+            border: Border.all(
+              color: muted
+                  ? const Color(0xFFAA3030)
+                  : Colors.white.withValues(alpha: 0.08),
+            ),
+          ),
+          child: Stack(
+            children: [
+              Positioned(
+                left: 5,
+                top: 3,
+                child: Text(
+                  '${index + 1}',
+                  style: TextStyle(
+                    color: Colors.white.withValues(alpha: 0.45),
+                    fontSize: 10,
+                    fontWeight: FontWeight.w700,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ),
+              if (muted)
+                const Center(
+                  child: Text(
+                    'MUTE',
+                    style: TextStyle(
+                      color: Color(0xFFFF5555),
+                      fontWeight: FontWeight.w800,
+                      fontSize: 13,
+                      letterSpacing: 1.2,
+                    ),
+                  ),
+                )
+              else
+                Positioned.fill(
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(4, 14, 4, 4),
+                    child: CustomPaint(
+                      painter: _ChannelPainter(
+                        samples: samples ?? Float32List(0),
+                        color: const Color(0xFF5CFF6A),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _ChannelPainter extends CustomPainter {
   _ChannelPainter({required this.samples, required this.color});
 
-  final List<double> samples;
+  final Float32List samples;
   final Color color;
 
   @override
@@ -220,7 +288,7 @@ class _ChannelPainter extends CustomPainter {
     final midY = size.height * 0.5;
     final amp = size.height * 0.42;
     final grid = Paint()
-      ..color = Colors.white.withValues(alpha: 0.05)
+      ..color = Colors.white.withValues(alpha: 0.06)
       ..strokeWidth = 1;
     canvas.drawLine(Offset(0, midY), Offset(size.width, midY), grid);
 
@@ -228,6 +296,7 @@ class _ChannelPainter extends CustomPainter {
     final path = Path();
     for (var i = 0; i < samples.length; i++) {
       final x = i / (samples.length - 1) * size.width;
+      // samples already amplitude-capped for vol 64
       final y = midY + samples[i].clamp(-1.0, 1.0) * amp;
       if (i == 0) {
         path.moveTo(x, y);
@@ -238,7 +307,7 @@ class _ChannelPainter extends CustomPainter {
     final paint = Paint()
       ..color = color
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.4
+      ..strokeWidth = 1.2
       ..strokeJoin = StrokeJoin.round
       ..isAntiAlias = true;
     canvas.drawPath(path, paint);

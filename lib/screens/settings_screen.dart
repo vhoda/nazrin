@@ -203,7 +203,10 @@ class ContenedorPlayback extends StatelessWidget {
         );
       },
     );
-    if (chosen != null) await mods.setInterpolation(chosen);
+    if (chosen != null) {
+      await mods.setInterpolation(chosen);
+      // Applies immediately to the live OpenMPT engine via ModuleSettings listener.
+    }
   }
 
   Future<void> _pickSampleRate(
