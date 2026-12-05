@@ -18,6 +18,27 @@ jobs:
           channel: stable
           cache: true
 
+      - name: Cache libopenmpt build
+        uses: actions/cache@v4
+        with:
+          path: |
+            ios/OpenMPT/lib
+            ios/OpenMPT/src
+          key: openmpt-0.8.10-iphoneos-arm64-v1
+          restore-keys: |
+            openmpt-0.8.10-iphoneos-arm64-
+
+      - name: Build libopenmpt (iOS arm64)
+        run: |
+          chmod +x ios/OpenMPT/build_libopenmpt.sh
+          if [ -f ios/OpenMPT/lib/libopenmpt.a ]; then
+            echo "Using cached libopenmpt.a"
+            lipo -info ios/OpenMPT/lib/libopenmpt.a || true
+          else
+            ios/OpenMPT/build_libopenmpt.sh
+          fi
+          test -f ios/OpenMPT/lib/libopenmpt.a
+
       - name: Resolve dependencies
         run: flutter pub get
 

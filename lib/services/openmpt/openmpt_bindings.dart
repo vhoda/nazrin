@@ -37,11 +37,14 @@ class OpenmptBindings {
   }
 
   static List<DynamicLibrary Function()> _candidates() {
-    final out = <DynamicLibrary Function()>[];
+    // Prefer the process image first: CI force-loads a full libopenmpt.a into
+    // the iOS app so all openmpt_* (incl. ext mute / repeat / VU) are visible.
+    final out = <DynamicLibrary Function()>[DynamicLibrary.process];
     if (Platform.isAndroid || Platform.isLinux) {
+      out.add(() => DynamicLibrary.open('libopenmpt.so'));
       out.add(() => DynamicLibrary.open('libffmpegkit.so'));
     } else if (Platform.isIOS || Platform.isMacOS) {
-      out.add(DynamicLibrary.process);
+      out.add(() => DynamicLibrary.open('libopenmpt.dylib'));
       out.add(
         () => DynamicLibrary.open('@rpath/ffmpegkit.framework/ffmpegkit'),
       );
@@ -49,6 +52,7 @@ class OpenmptBindings {
       out.add(() => DynamicLibrary.open('@rpath/libffmpegkit.dylib'));
       out.add(() => DynamicLibrary.open('libffmpegkit.dylib'));
     } else if (Platform.isWindows) {
+      out.add(() => DynamicLibrary.open('libopenmpt.dll'));
       out.add(() => DynamicLibrary.open('libffmpegkit.dll'));
     }
     return out;

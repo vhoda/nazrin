@@ -561,7 +561,8 @@ class PlayerController extends ChangeNotifier {
     }();
 
     try {
-      // Prefer direct OpenMPT FFI (restart position, live interp, per-channel).
+      // Tracker modules MUST use native OpenMPT (scopes / mute / interp /
+      // restart-position). Never the FFmpeg stereo-mix path.
       if (isModuleFile(local.path) && !isChipFile(local.path)) {
         final eng = await OpenmptEngine.tryStart(
           player: _player!,
@@ -571,20 +572,26 @@ class PlayerController extends ChangeNotifier {
           startAt: cappedStart,
           songLoop: loop == Loop.file,
         );
-        if (eng != null) {
-          _openmpt = eng;
-          moduleChannelCount = eng.channelCount;
-          if (eng.duration > Duration.zero) {
-            _moduleDuration = eng.duration;
-            duration = eng.duration;
-          }
-          if (gen != _playGeneration) {
-            await _stopLiveModule();
-          }
-          return;
+        if (eng == null) {
+          throw StateError(
+            'OpenMPT nativo no disponible '
+            '(¿falta libopenmpt en el IPA?). '
+            'Los módulos requieren el motor tracker, no PCM FFmpeg.',
+          );
         }
+        _openmpt = eng;
+        moduleChannelCount = eng.channelCount;
+        if (eng.duration > Duration.zero) {
+          _moduleDuration = eng.duration;
+          duration = eng.duration;
+        }
+        if (gen != _playGeneration) {
+          await _stopLiveModule();
+        }
+        return;
       }
 
+      // Chip/GME still uses the FFmpeg live PCM bridge.
       _liveModule = await ModuleLiveEngine.start(
         player: _player!,
         moduleFile: local,
@@ -596,9 +603,12 @@ class PlayerController extends ChangeNotifier {
       if (gen != _playGeneration) {
         await _stopLiveModule();
       }
-    } catch (_) {
-      // Fallback: bake WAV once if live PCM cannot start.
+    } catch (error) {
       if (gen != _playGeneration) return;
+      // Chip-only WAV bake fallback. Modules must not silently degrade.
+      if (isModuleFile(local.path) && !isChipFile(local.path)) {
+        rethrow;
+      }
       final wav = await ModuleTranscoder.toWav(local);
       if (gen != _playGeneration) return;
       await _player!.open(
