@@ -15,6 +15,7 @@ import 'cover_art_service.dart';
 import 'ftp_range_proxy.dart';
 import 'local_browser_service.dart';
 import 'media_uri_builder.dart';
+import 'module_live_engine.dart';
 import 'module_transcoder.dart';
 import 'queue_prefetch_service.dart';
 
@@ -75,9 +76,13 @@ class PlayerController extends ChangeNotifier {
   Timer? _bitrateSettle;
   CoverVisualMode coverVisualMode = CoverVisualMode.artwork;
   int _navToken = 0;
+  ModuleLiveSession? _liveModule;
+  bool _advancingLive = false;
 
   TrackItem? get current =>
       index >= 0 && index < queue.length ? queue[index] : null;
+
+  bool get isLiveModule => _liveModule != null;
 
   Stream<PcmFrame>? get pcmStream => _player?.stream.pcm;
 
@@ -97,6 +102,7 @@ class PlayerController extends ChangeNotifier {
     _navToken++;
     _playGeneration++;
     _commitHistory();
+    await _stopLiveModule();
     try {
       await _player?.stop();
     } catch (_) {}
@@ -116,6 +122,15 @@ class PlayerController extends ChangeNotifier {
     previousCoverBytes = null;
     await _sessions.clear();
     notifyListeners();
+  }
+
+  Future<void> _stopLiveModule({bool abort = true}) async {
+    final live = _liveModule;
+    _liveModule = null;
+    if (live == null) return;
+    try {
+      await live.stop(abortPlayback: abort);
+    } catch (_) {}
   }
 
   TrackItem? get footerTrack => current ?? lastPlayed;
@@ -161,16 +176,22 @@ class PlayerController extends ChangeNotifier {
         notifyListeners();
       }),
       _player!.stream.position.listen((value) {
-        position = value;
+        final live = _liveModule;
+        position = live == null ? value : live.seekOffset + value;
         _scheduleSessionPersist();
         notifyListeners();
       }),
       _player!.stream.duration.listen((value) {
-        duration = value;
+        final live = _liveModule;
+        duration = live == null ? value : live.seekOffset + value;
         if (switchingTrack && value > Duration.zero && !buffering) {
           switchingTrack = false;
         }
         notifyListeners();
+      }),
+      _player!.stream.completed.listen((done) {
+        if (!done || _liveModule == null || _advancingLive) return;
+        unawaited(_onLiveModuleCompleted());
       }),
       _player!.stream.loop.listen((value) {
         loop = value;
@@ -355,17 +376,30 @@ class PlayerController extends ChangeNotifier {
     unawaited(_loadFolderCover(queue[index]));
 
     try {
-      // Prepare current first (modules decode to WAV here — never mid-playlist-fail).
-      final currentMedia = await _mediaFor(queue[index]);
+      await _stopLiveModule();
       if (gen != _playGeneration) return;
-      await _player!.open(currentMedia, play: play);
-      if (gen != _playGeneration) return;
+
+      final track = queue[index];
+      if (needsWavTranscode(track.path)) {
+        // Live OpenMPT/GME → PCM into mpv (no WAV bake).
+        await _playLiveModule(
+          track,
+          play: play,
+          startAt: Duration.zero,
+          gen: gen,
+        );
+      } else {
+        final currentMedia = await _mediaFor(track);
+        if (gen != _playGeneration) return;
+        await _player!.open(currentMedia, play: play);
+        if (gen != _playGeneration) return;
+        unawaited(_ensurePlaylistAhead(gen));
+      }
+
       switchingTrack = false;
       buffering = false;
       notifyListeners();
       unawaited(persistSession());
-
-      unawaited(_ensurePlaylistAhead(gen));
       unawaited(_prefetchAround());
     } catch (error) {
       if (gen != _playGeneration) return;
@@ -376,6 +410,81 @@ class PlayerController extends ChangeNotifier {
       switchingTrack = false;
       notifyListeners();
       rethrow;
+    }
+  }
+
+  Future<void> _playLiveModule(
+    TrackItem track, {
+    required bool play,
+    required Duration startAt,
+    required int gen,
+  }) async {
+    final local = await _prefetch.ensureLocal(track);
+    if (gen != _playGeneration) return;
+    final tags = await ModuleTranscoder.probeTags(local);
+    _applyModuleTags(track, tags);
+    if (gen != _playGeneration) return;
+
+    final qi = queue.indexWhere((t) => t.id == track.id || t.path == track.path);
+    final resolved = qi >= 0 ? queue[qi] : track;
+    final title = resolved.title.trim().isNotEmpty
+        ? resolved.title.trim()
+        : titleFromFileName(resolved.path);
+    final extras = <String, Object?>{
+      'title': title,
+      'trackId': resolved.id,
+      'path': resolved.path,
+      'ext': extensionOf(resolved.path),
+      'liveModule': true,
+      if (resolved.artist?.trim().isNotEmpty == true)
+        'artist': resolved.artist!.trim(),
+      if (resolved.album?.trim().isNotEmpty == true)
+        'album': resolved.album!.trim(),
+    };
+
+    sampleRate = ModuleLiveEngine.format.sampleRate;
+    _stableBitrate = null;
+    audioBitrate = null;
+    fileFormat = extensionOf(resolved.path).toUpperCase();
+
+    try {
+      _liveModule = await ModuleLiveEngine.start(
+        player: _player!,
+        moduleFile: local,
+        extras: extras,
+        play: play,
+        startAt: startAt,
+      );
+      if (gen != _playGeneration) {
+        await _stopLiveModule();
+      }
+    } catch (_) {
+      // Fallback: bake WAV once if live PCM cannot start.
+      if (gen != _playGeneration) return;
+      final wav = await ModuleTranscoder.toWav(local);
+      if (gen != _playGeneration) return;
+      await _player!.open(
+        Media(Uri.file(wav.path).toString(), extras: extras),
+        play: play,
+      );
+    }
+  }
+
+  Future<void> _onLiveModuleCompleted() async {
+    if (_advancingLive || _liveModule == null) return;
+    _advancingLive = true;
+    try {
+      if (loop == Loop.file) {
+        final track = current;
+        if (track == null) return;
+        await playTracks(queue, startIndex: index, play: true);
+        return;
+      }
+      if (index + 1 < queue.length) {
+        await next();
+      }
+    } finally {
+      _advancingLive = false;
     }
   }
 
@@ -428,6 +537,8 @@ class PlayerController extends ChangeNotifier {
 
   Future<void> _ensurePlaylistAhead(int gen) async {
     if (_player == null || queue.isEmpty || index < 0) return;
+    // Live module PCM cannot be prefetched into the mpv playlist.
+    if (_liveModule != null || needsWavTranscode(queue[index].path)) return;
     try {
       final loadedPaths = <String>{};
       final items = _player!.state.playback.playlist.items;
@@ -491,23 +602,11 @@ class PlayerController extends ChangeNotifier {
   }
 
   Future<Media> _mediaFor(TrackItem track) async {
-    final needsWav = needsWavTranscode(track.path);
     late final Uri uri;
     var resolved = track;
 
-    if (needsWav) {
-      // mpv lacks libopenmpt/libgme — decode ahead of time to a small LRU WAV.
-      final local = await _prefetch.ensureLocal(track);
-      final wav = await ModuleTranscoder.toWav(local);
-      final tags = ModuleTranscoder.tagsFor(local) ??
-          await ModuleTranscoder.probeTags(local);
-      _applyModuleTags(track, tags);
-      final qi = queue.indexWhere(
-        (t) => t.id == track.id || t.path == track.path,
-      );
-      if (qi >= 0) resolved = queue[qi];
-      uri = Uri.file(wav.path);
-    } else if (track.protocol == ServerProtocol.local ||
+    // Modules/chip play via ModuleLiveEngine (PCM), not this path.
+    if (track.protocol == ServerProtocol.local ||
         isContentUri(track.path)) {
       final local = await _prefetch.ensureLocal(track);
       uri = Uri.file(local.path);
@@ -569,6 +668,37 @@ class PlayerController extends ChangeNotifier {
   }
 
   Future<void> seek(Duration value) async {
+    final live = _liveModule;
+    final track = current;
+    if (live != null && track != null && needsWavTranscode(track.path)) {
+      final gen = _playGeneration;
+      final wasPlaying = playing;
+      switchingTrack = true;
+      buffering = true;
+      notifyListeners();
+      await _stopLiveModule();
+      if (gen != _playGeneration) return;
+      try {
+        await _playLiveModule(
+          track,
+          play: wasPlaying,
+          startAt: value < Duration.zero ? Duration.zero : value,
+          gen: gen,
+        );
+        position = value < Duration.zero ? Duration.zero : value;
+        switchingTrack = false;
+        buffering = false;
+        notifyListeners();
+      } catch (error) {
+        final text = _friendlyError(error);
+        errorMessage = text;
+        onUserError?.call(text);
+        switchingTrack = false;
+        buffering = false;
+        notifyListeners();
+      }
+      return;
+    }
     await _player?.seek(value);
   }
 
@@ -839,6 +969,7 @@ class PlayerController extends ChangeNotifier {
     final parts = <String>[];
     if (displayFormat.isNotEmpty) parts.add(displayFormat);
     if (isCurrentModule) {
+      if (_liveModule != null) parts.add('live PCM');
       if (sampleRate != null) {
         final khz = sampleRate! >= 1000
             ? '${(sampleRate! / 1000).toStringAsFixed(sampleRate! % 1000 == 0 ? 0 : 1)} kHz'
@@ -907,6 +1038,7 @@ class PlayerController extends ChangeNotifier {
     _bitrateSettle?.cancel();
     _sessionPersist?.cancel();
     unawaited(persistSession());
+    unawaited(_stopLiveModule());
     unawaited(ModuleTranscoder.clearAll());
     _commitHistory();
     for (final sub in _subs) {

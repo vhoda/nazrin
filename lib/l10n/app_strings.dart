@@ -108,8 +108,8 @@ class AppStrings {
   String get appVersion => _es ? 'Versión' : 'Version';
   String get openmptSupport => _es ? 'Soporte OpenMPT' : 'OpenMPT support';
   String get openmptHint => _es
-      ? 'Módulos/chip a WAV (libopenmpt/libgme); título interno del archivo'
-      : 'Modules/chip → WAV (libopenmpt/libgme); uses embedded song title';
+      ? 'OpenMPT/GME → PCM en vivo (sin WAV); título interno del archivo'
+      : 'OpenMPT/GME → live PCM (no WAV); uses embedded song title';
   String get coverArt => _es ? 'Carátulas' : 'Cover art';
   String get coverArtHint => _es
       ? 'Lee cover/folder/front de la carpeta; si no hay, #19191A'
