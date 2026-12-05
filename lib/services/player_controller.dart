@@ -60,6 +60,9 @@ class PlayerController extends ChangeNotifier {
   bool _deviceUpserted = false;
   Timer? _sessionPersist;
   Timer? _openmptUiTick;
+  /// Keeps neighbor stream heads warm while a track is playing.
+  Timer? _bufferWindowTick;
+  int _bufferWindowGen = 0;
 
   Player? _player;
   final List<StreamSubscription<dynamic>> _subs = [];
@@ -157,6 +160,7 @@ class PlayerController extends ChangeNotifier {
   Future<void> stopAndClearQueue() async {
     _playGeneration++;
     _commitHistory();
+    _stopBufferWindow();
     await _stopLiveModule();
     try {
       await _player?.stop();
@@ -263,27 +267,34 @@ class PlayerController extends ChangeNotifier {
     // Prefetch next playlist entry in mpv — critical for lock-screen advance
     // (keeps audio alive so iOS does not suspend between tracks).
     await _player!.setPrefetchPlaylist(true);
+    // Keep filling the current stream; do not stop after a tiny initial fill.
     await _player!.setCache(
       const CacheSettings(
         mode: Cache.yes,
-        secs: Duration(seconds: 12),
+        secs: Duration(seconds: 45),
         onDisk: false,
         pause: true,
-        pauseWait: Duration(milliseconds: 500),
-        pauseInitial: true,
+        pauseWait: Duration(milliseconds: 400),
+        pauseInitial: false,
       ),
     );
     await _player!.setDemuxer(
       const DemuxerSettings(
-        maxBytes: 12 * 1024 * 1024,
-        maxBackBytes: 2 * 1024 * 1024,
-        readahead: Duration(seconds: 3),
+        maxBytes: 32 * 1024 * 1024,
+        maxBackBytes: 4 * 1024 * 1024,
+        readahead: Duration(seconds: 8),
       ),
     );
 
     _subs.addAll([
       _player!.stream.playWhenReady.listen((value) {
         playing = value;
+        if (value) {
+          _startBufferWindow();
+        } else if (!buffering && !switchingTrack) {
+          // Keep warming a bit while paused; stop only when idle long-term.
+          _startBufferWindow();
+        }
         notifyListeners();
       }),
       _player!.stream.buffering.listen((value) {
@@ -643,6 +654,7 @@ class PlayerController extends ChangeNotifier {
       unawaited(_pushMediaSession());
       unawaited(persistSession());
       unawaited(_prefetchAround());
+      _startBufferWindow();
     } catch (error) {
       if (gen != _playGeneration) return;
       final text = _friendlyError(error);
@@ -958,7 +970,7 @@ class PlayerController extends ChangeNotifier {
         final path = media.extras?['path']?.toString();
         if (path != null && path.isNotEmpty) loaded.add(path);
       }
-      for (var step = 1; step <= 2; step++) {
+      for (var step = 1; step <= 3; step++) {
         if (gen != _playGeneration) return;
         final nextIdx = index + step;
         if (nextIdx >= queue.length) break;
@@ -1054,27 +1066,61 @@ class PlayerController extends ChangeNotifier {
     return Media(uri.toString(), extras: extras);
   }
 
+  void _startBufferWindow() {
+    _bufferWindowTick?.cancel();
+    // Sliding window: re-warm current ± neighbors while this track plays.
+    _bufferWindowTick = Timer.periodic(const Duration(seconds: 10), (_) {
+      if (_player == null) return;
+      if (queue.isEmpty || index < 0) return;
+      unawaited(_prefetchAround());
+      unawaited(_enqueueMpvAhead(_playGeneration));
+    });
+  }
+
+  void _stopBufferWindow() {
+    _bufferWindowTick?.cancel();
+    _bufferWindowTick = null;
+  }
+
+  /// Sliding cache window around [index]: prev 2 · current · next 4.
   Future<void> _prefetchAround() async {
     final i = index;
     if (i < 0 || i >= queue.length) return;
+    final gen = ++_bufferWindowGen;
     final cur = queue[i];
+
     if (cur.protocol == ServerProtocol.https) {
-      // Current + next 3–4: cover + ~512 KB stream head.
-      unawaited(_covers.coverForTrack(cur));
-      unawaited(_warmHttpsStream(cur, bytes: 786432));
-      for (var step = 1; step <= 4; step++) {
-        final next = i + step;
-        if (next >= queue.length) break;
-        final track = queue[next];
+      Future<void> warmAt(int qi, int bytes) async {
+        if (gen != _bufferWindowGen) return;
+        if (qi < 0 || qi >= queue.length) return;
+        final track = queue[qi];
         unawaited(_covers.coverForTrack(track));
-        unawaited(_warmHttpsStream(track));
+        await _warmHttpsStream(track, bytes: bytes);
+      }
+
+      // Current gets the biggest head; then next×4; then previous×2.
+      await warmAt(i, 1572864); // ~1.5 MB
+      if (gen != _bufferWindowGen) return;
+      for (var step = 1; step <= 4; step++) {
+        if (gen != _bufferWindowGen) return;
+        await warmAt(i + step, step <= 2 ? 1048576 : 524288);
+      }
+      for (var step = 1; step <= 2; step++) {
+        if (gen != _bufferWindowGen) return;
+        await warmAt(i - step, 524288);
       }
       return;
     }
-    await _prefetch.prefetchUpcoming(queue: queue, currentIndex: i, count: 4);
+
+    await _prefetch.prefetchUpcoming(
+      queue: queue,
+      currentIndex: i,
+      count: 4,
+      behind: 2,
+    );
   }
 
-  Future<void> _warmHttpsStream(TrackItem track, {int bytes = 524288}) async {
+  Future<void> _warmHttpsStream(TrackItem track, {int bytes = 1048576}) async {
     try {
       final server = await _servers.getServer(track.serverId);
       if (server == null || !server.isHttps) return;
@@ -1611,6 +1657,7 @@ class PlayerController extends ChangeNotifier {
   void dispose() {
     _bitrateSettle?.cancel();
     _sessionPersist?.cancel();
+    _stopBufferWindow();
     _stopOpenmptUiTick();
     unawaited(persistSession());
     unawaited(_stopLiveModule());

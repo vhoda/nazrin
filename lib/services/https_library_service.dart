@@ -176,23 +176,25 @@ class HttpsLibraryService {
     return res.bodyBytes;
   }
 
-  /// Prefetch first ~512 KB via Range so skip → play is faster.
+  /// Prefetch a stream head via Range so skip → play is faster.
+  /// Call again as the playhead moves to keep neighboring tracks warm.
   Future<void> warmStream({
     required ServerConfig server,
     required String trackPathOrId,
     required String password,
-    int bytes = 524288,
+    int bytes = 1048576,
   }) async {
     final id = _trackId(trackPathOrId);
     final headers = _headers(server, password);
-    headers['Range'] = 'bytes=0-${bytes - 1}';
+    final end = bytes < 1 ? 0 : bytes - 1;
+    headers['Range'] = 'bytes=0-$end';
     final res = await _client
         .get(
           _uri(server, '/v1/library/tracks/$id/stream'),
           headers: headers,
         )
-        .timeout(const Duration(seconds: 15));
-    // Touch body so the edge keeps the object warm.
+        .timeout(const Duration(seconds: 20));
+    // Drain so CDN/edge keeps the object hot.
     if (res.bodyBytes.isNotEmpty) return;
   }
 

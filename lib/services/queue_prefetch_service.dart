@@ -54,11 +54,19 @@ class QueuePrefetchService {
     required List<TrackItem> queue,
     required int currentIndex,
     int count = 2,
+    int behind = 0,
   }) async {
     final gen = ++_generation;
     if (queue.isEmpty || currentIndex < 0) return;
     final targets = <TrackItem>[];
-    for (var i = 1; i <= count; i++) {
+    // Previous window (for skip-back).
+    for (var i = behind; i >= 1; i--) {
+      final prev = currentIndex - i;
+      if (prev < 0) continue;
+      targets.add(queue[prev]);
+    }
+    // Current + upcoming.
+    for (var i = 0; i <= count; i++) {
       final next = currentIndex + i;
       if (next >= queue.length) break;
       targets.add(queue[next]);
