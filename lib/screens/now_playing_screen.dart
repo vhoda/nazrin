@@ -60,7 +60,9 @@ class NowPlayingScreen extends StatelessWidget {
                 ),
                 _ViewOption(
                   title: s.viewOscilloscope,
-                  subtitle: s.viewOscilloscopeHint,
+                  subtitle: player.isCurrentModule
+                      ? s.viewOscilloscopeModuleHint
+                      : s.viewOscilloscopeHint,
                   icon: Icons.graphic_eq_rounded,
                   selected:
                       player.coverVisualMode == CoverVisualMode.oscilloscope,
@@ -82,12 +84,6 @@ class NowPlayingScreen extends StatelessWidget {
     final player = context.watch<PlayerController>();
     final s = AppStrings.of(context);
     final scheme = Theme.of(context).colorScheme;
-    final maxMs = player.duration.inMilliseconds <= 0
-        ? 1.0
-        : player.duration.inMilliseconds.toDouble();
-    final value =
-        player.position.inMilliseconds.clamp(0, maxMs.toInt()).toDouble();
-
     final trackKey = player.current?.id ?? player.lastPlayed?.id ?? 'none';
     final settling = player.switchingTrack || player.buffering;
     final title = player.displayTitle.isEmpty
@@ -167,6 +163,8 @@ class NowPlayingScreen extends StatelessWidget {
                               pcm: player.pcmStream!,
                               size: coverSize,
                               borderRadius: 28,
+                              moduleMode: player.isCurrentModule,
+                              channelCount: player.moduleChannelCount,
                             )
                           : Hero(
                               tag: 'nazrin-cover',
@@ -260,30 +258,7 @@ class NowPlayingScreen extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(height: 16),
-                SliderTheme(
-                  data: SliderTheme.of(context).copyWith(
-                    activeTrackColor: AppTheme.playerPrimary,
-                    inactiveTrackColor:
-                        AppTheme.playerPrimary.withValues(alpha: 0.22),
-                    thumbColor: AppTheme.playerPrimarySoft,
-                    overlayColor:
-                        AppTheme.playerPrimary.withValues(alpha: 0.16),
-                  ),
-                  child: Slider(
-                    value: value,
-                    max: maxMs,
-                    onChanged: (next) {
-                      player.seek(Duration(milliseconds: next.round()));
-                    },
-                  ),
-                ),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text(_format(player.position)),
-                    Text(_format(player.duration)),
-                  ],
-                ),
+                _SeekBar(player: player, format: _format),
                 const SizedBox(height: 12),
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceEvenly,
@@ -384,6 +359,67 @@ class NowPlayingScreen extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+class _SeekBar extends StatefulWidget {
+  const _SeekBar({required this.player, required this.format});
+
+  final PlayerController player;
+  final String Function(Duration) format;
+
+  @override
+  State<_SeekBar> createState() => _SeekBarState();
+}
+
+class _SeekBarState extends State<_SeekBar> {
+  double? _dragMs;
+
+  @override
+  Widget build(BuildContext context) {
+    final player = widget.player;
+    final maxMs = player.duration.inMilliseconds <= 0
+        ? 1.0
+        : player.duration.inMilliseconds.toDouble();
+    final liveMs = player.position.inMilliseconds.clamp(0, maxMs.toInt());
+    final value = (_dragMs ?? liveMs.toDouble()).clamp(0.0, maxMs);
+
+    return Column(
+      children: [
+        SliderTheme(
+          data: SliderTheme.of(context).copyWith(
+            activeTrackColor: AppTheme.playerPrimary,
+            inactiveTrackColor: AppTheme.playerPrimary.withValues(alpha: 0.22),
+            thumbColor: AppTheme.playerPrimarySoft,
+            overlayColor: AppTheme.playerPrimary.withValues(alpha: 0.16),
+          ),
+          child: Slider(
+            value: value,
+            max: maxMs,
+            onChanged: (next) {
+              setState(() => _dragMs = next);
+            },
+            onChangeEnd: (next) async {
+              final target = Duration(milliseconds: next.round());
+              setState(() => _dragMs = next);
+              await player.seek(target);
+              if (mounted) setState(() => _dragMs = null);
+            },
+          ),
+        ),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Text(
+              widget.format(
+                Duration(milliseconds: value.round()),
+              ),
+            ),
+            Text(widget.format(player.duration)),
+          ],
+        ),
+      ],
     );
   }
 }

@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../l10n/app_strings.dart';
+import '../services/module_settings.dart';
 import '../services/player_controller.dart';
 import '../state/app_state.dart';
 import '../theme/app_theme.dart';
@@ -19,6 +20,8 @@ class SettingsScreen extends StatelessWidget {
     final s = AppStrings.of(context);
     final scheme = Theme.of(context).colorScheme;
     final locale = Localizations.localeOf(context);
+    // ignore: discarded_futures
+    ModuleSettings.instance.ensureLoaded();
 
     return CustomScrollView(
       slivers: [
@@ -102,50 +105,142 @@ class ContenedorPlayback extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return SliverToBoxAdapter(
-      child: InsetGroup(
-        children: [
-          InsetTile(
-            title: s.codecs,
-            subtitle: s.codecsHint,
-            leading: const Icon(
-              Icons.audio_file_rounded,
-              color: AppTheme.playerPrimarySoft,
-            ),
-            trailing: null,
-          ),
-          InsetTile(
-            title: s.openmptSupport,
-            subtitle: s.openmptHint,
-            leading: const Icon(
-              Icons.piano_rounded,
-              color: AppTheme.playerPrimarySoft,
-            ),
-            trailing: null,
-          ),
-          InsetTile(
-            title: s.prefetch,
-            subtitle: s.prefetchHint,
-            leading: const Icon(Icons.cloud_download_rounded),
-            trailing: null,
-          ),
-          InsetTile(
-            title: s.stopPlayback,
-            subtitle: s.stopPlaybackHint,
-            leading: const Icon(Icons.stop_circle_outlined),
-            onTap: () async {
-              await player.stopAndClearQueue();
-              if (context.mounted) {
-                TopToast.show(
-                  context,
-                  message: s.stopPlayback,
-                  isError: false,
-                );
-              }
-            },
-          ),
-        ],
+      child: ListenableBuilder(
+        listenable: ModuleSettings.instance,
+        builder: (context, _) {
+          final mods = ModuleSettings.instance;
+          return InsetGroup(
+            children: [
+              InsetTile(
+                title: s.codecs,
+                subtitle: s.codecsHint,
+                leading: const Icon(
+                  Icons.audio_file_rounded,
+                  color: AppTheme.playerPrimarySoft,
+                ),
+                trailing: null,
+              ),
+              InsetTile(
+                title: s.openmptSupport,
+                subtitle: s.openmptHint,
+                leading: const Icon(
+                  Icons.piano_rounded,
+                  color: AppTheme.playerPrimarySoft,
+                ),
+                trailing: null,
+              ),
+              InsetTile(
+                title: s.openmptInterpolation,
+                subtitle: '${s.openmptInterpolationHint}\n${mods.interpolation.label}',
+                leading: const Icon(Icons.graphic_eq_rounded),
+                onTap: () => _pickInterpolation(context, mods),
+              ),
+              InsetTile(
+                title: s.openmptSampleRate,
+                subtitle:
+                    '${s.openmptSampleRateHint}\n${mods.sampleRate} Hz',
+                leading: const Icon(Icons.speed_rounded),
+                onTap: () => _pickSampleRate(context, mods),
+              ),
+              InsetTile(
+                title: s.prefetch,
+                subtitle: s.prefetchHint,
+                leading: const Icon(Icons.cloud_download_rounded),
+                trailing: null,
+              ),
+              InsetTile(
+                title: s.stopPlayback,
+                subtitle: s.stopPlaybackHint,
+                leading: const Icon(Icons.stop_circle_outlined),
+                onTap: () async {
+                  await player.stopAndClearQueue();
+                  if (context.mounted) {
+                    TopToast.show(
+                      context,
+                      message: s.stopPlayback,
+                      isError: false,
+                    );
+                  }
+                },
+              ),
+            ],
+          );
+        },
       ),
     );
+  }
+
+  Future<void> _pickInterpolation(
+    BuildContext context,
+    ModuleSettings mods,
+  ) async {
+    final chosen = await showModalBottomSheet<OpenmptInterpolation>(
+      context: context,
+      backgroundColor: AppTheme.missingCover,
+      showDragHandle: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (ctx) {
+        return SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (final opt in OpenmptInterpolation.values)
+                ListTile(
+                  title: Text(opt.label),
+                  trailing: mods.interpolation == opt
+                      ? const Icon(
+                          Icons.check_rounded,
+                          color: AppTheme.playerPrimarySoft,
+                        )
+                      : null,
+                  onTap: () => Navigator.pop(ctx, opt),
+                ),
+              const SizedBox(height: 8),
+            ],
+          ),
+        );
+      },
+    );
+    if (chosen != null) await mods.setInterpolation(chosen);
+  }
+
+  Future<void> _pickSampleRate(
+    BuildContext context,
+    ModuleSettings mods,
+  ) async {
+    final chosen = await showModalBottomSheet<int>(
+      context: context,
+      backgroundColor: AppTheme.missingCover,
+      showDragHandle: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (ctx) {
+        return SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (final rate in const [96000, 48000])
+                ListTile(
+                  title: Text('$rate Hz'),
+                  subtitle: Text(rate == 96000 ? 'Máxima calidad' : 'Equilibrado'),
+                  trailing: mods.sampleRate == rate
+                      ? const Icon(
+                          Icons.check_rounded,
+                          color: AppTheme.playerPrimarySoft,
+                        )
+                      : null,
+                  onTap: () => Navigator.pop(ctx, rate),
+                ),
+              const SizedBox(height: 8),
+            ],
+          ),
+        );
+      },
+    );
+    if (chosen != null) await mods.setSampleRate(chosen);
   }
 }
 

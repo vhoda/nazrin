@@ -8,18 +8,21 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import 'audio_extensions.dart';
+import 'module_settings.dart';
 import 'module_transcoder.dart';
 
-/// Live OpenMPT/GME → PCM → [PcmSource] (no WAV file for playback).
+/// Live OpenMPT/GME → float PCM → [PcmSource] (no WAV file for playback).
 ///
-/// FFmpeg's libopenmpt/libgme renders the module as interleaved s16le while
-/// we stream chunks into mpv's live PCM input — interpreter-style, not a
-/// pre-baked WAV.
+/// libopenmpt renders float natively; we keep f32le end-to-end at the
+/// configured sample rate for maximum quality.
 class ModuleLiveEngine {
   ModuleLiveEngine._();
 
-  static const format = PcmFormat(sampleRate: 48000, channels: 2);
-  static const bytesPerFrame = 4; // s16le stereo
+  static PcmFormat formatFor(ModuleSettings settings) => PcmFormat(
+        sampleRate: settings.sampleRate,
+        channels: 2,
+        encoding: PcmEncoding.f32le,
+      );
 
   static Future<ModuleLiveSession> start({
     required Player player,
@@ -27,8 +30,13 @@ class ModuleLiveEngine {
     required Map<String, Object?> extras,
     bool play = true,
     Duration startAt = Duration.zero,
+    bool songLoop = false,
   }) async {
     await ModuleTranscoder.ensureReady();
+    await ModuleSettings.instance.ensureLoaded();
+    final settings = ModuleSettings.instance;
+    final format = formatFor(settings);
+
     if (!await moduleFile.exists() || await moduleFile.length() == 0) {
       throw StateError(
         'Archivo vacío o ausente: ${p.basename(moduleFile.path)}',
@@ -44,89 +52,45 @@ class ModuleLiveEngine {
     final stagingIn = File(
       p.join(work.path, 'in_$key.${ext.isEmpty ? 'mod' : ext}'),
     );
-    final pcmOut = File(p.join(work.path, 'out_$key.pcm'));
     await moduleFile.copy(stagingIn.path);
-    if (await pcmOut.exists()) {
-      await pcmOut.delete();
-    }
-
-    final chip = isChipFile(moduleFile.path);
-    final force = chip ? 'libgme' : 'libopenmpt';
-    final args = <String>[
-      '-hide_banner',
-      '-nostdin',
-      '-y',
-      '-f',
-      force,
-      '-i',
-      stagingIn.path,
-      if (startAt > Duration.zero) ...[
-        '-ss',
-        (startAt.inMilliseconds / 1000.0).toStringAsFixed(3),
-      ],
-      '-vn',
-      '-f',
-      's16le',
-      '-acodec',
-      'pcm_s16le',
-      '-ar',
-      '${format.sampleRate}',
-      '-ac',
-      '${format.channels}',
-      pcmOut.path,
-    ];
-
-    final session = FFmpegKit.createSessionFromArguments(args);
-    final decodeDone = Completer<void>();
-    var decodeFailed = false;
-    String? decodeError;
-
-    session.setCompleteCallback((completed) {
-      final code = completed.getReturnCode();
-      if (!ReturnCode.isSuccess(code)) {
-        decodeFailed = true;
-        decodeError = completed.getLogsAsString() ?? 'code $code';
-      }
-      if (!decodeDone.isCompleted) decodeDone.complete();
-    });
-
-    unawaited(
-      session.executeAsync().catchError((Object e) {
-        decodeFailed = true;
-        decodeError = '$e';
-        if (!decodeDone.isCompleted) decodeDone.complete();
-        return session;
-      }),
-    );
 
     final source = await player.openPcmStream(
       format,
       play: play,
-      maxBuffered: const Duration(seconds: 12),
+      maxBuffered: const Duration(seconds: 14),
       extras: extras,
     );
 
     final live = ModuleLiveSession._(
       source: source,
-      session: session,
-      pcmFile: pcmOut,
       stagingIn: stagingIn,
-      decodeDone: decodeDone,
+      workDir: work,
+      key: key,
+      format: format,
+      settings: settings,
       seekOffset: startAt,
-      isDecodeFailed: () => decodeFailed,
+      songLoop: songLoop,
+      chip: isChipFile(moduleFile.path),
     );
 
-    // Wait until the first PCM lands (or decode fails) so open doesn't hang mute.
-    final deadline = DateTime.now().add(const Duration(seconds: 12));
+    final ok = await live.beginDecode(
+      startAt: startAt,
+      withInterpolation: !live.chip,
+    );
+    if (!ok && !live.chip) {
+      await live.beginDecode(startAt: startAt, withInterpolation: false);
+    }
+
+    final deadline = DateTime.now().add(const Duration(seconds: 14));
     while (live.readOffset == 0 &&
-        !decodeDone.isCompleted &&
+        !live.decodeFailed &&
         DateTime.now().isBefore(deadline)) {
       await live.flushAvailable();
       await Future<void>.delayed(const Duration(milliseconds: 20));
     }
     if (live.readOffset == 0) {
       await live.stop(abortPlayback: true);
-      final detail = (decodeError ?? '').trim();
+      final detail = (live.decodeError ?? '').trim();
       throw StateError(
         'No se pudo iniciar PCM en vivo para ${p.basename(moduleFile.path)}'
         '${detail.isEmpty ? '' : ': ${detail.length > 160 ? detail.substring(detail.length - 160) : detail}'}',
@@ -141,41 +105,165 @@ class ModuleLiveEngine {
 class ModuleLiveSession {
   ModuleLiveSession._({
     required this.source,
-    required this.session,
-    required this.pcmFile,
     required this.stagingIn,
-    required this.decodeDone,
+    required this.workDir,
+    required this.key,
+    required this.format,
+    required this.settings,
     required this.seekOffset,
-    required this.isDecodeFailed,
+    required this.songLoop,
+    required this.chip,
   });
 
   final PcmSource source;
-  final FFmpegSession session;
-  final File pcmFile;
   final File stagingIn;
-  final Completer<void> decodeDone;
+  final Directory workDir;
+  final String key;
+  final PcmFormat format;
+  final ModuleSettings settings;
   Duration seekOffset;
-  final bool Function() isDecodeFailed;
+  bool songLoop;
+  final bool chip;
 
+  FFmpegSession? _session;
+  File? pcmFile;
+  Completer<void> _decodeDone = Completer<void>();
+  bool decodeFailed = false;
+  String? decodeError;
   bool _stopped = false;
   int readOffset = 0;
+  int _loopGeneration = 0;
+  int _decodeToken = 0;
+  bool _useInterpolation = true;
+
+  int get bytesPerFrame => format.bytesPerFrame;
+
+  /// Starts a decode pass. Returns false if it failed immediately.
+  Future<bool> beginDecode({
+    required Duration startAt,
+    required bool withInterpolation,
+  }) async {
+    _useInterpolation = withInterpolation;
+    try {
+      if (_session != null) FFmpegKit.cancel(_session!);
+    } catch (_) {}
+
+    final token = ++_decodeToken;
+    final out = File(p.join(workDir.path, 'out_${key}_$_loopGeneration.pcm'));
+    if (await out.exists()) {
+      try {
+        await out.delete();
+      } catch (_) {}
+    }
+    pcmFile = out;
+    readOffset = 0;
+    decodeFailed = false;
+    decodeError = null;
+    _decodeDone = Completer<void>();
+
+    final force = chip ? 'libgme' : 'libopenmpt';
+    final args = _buildArgs(
+      force: force,
+      startAt: startAt,
+      outPath: out.path,
+      withInterpolation: withInterpolation && !chip,
+    );
+
+    final session = FFmpegKit.createSessionFromArguments(args);
+    _session = session;
+    session.setCompleteCallback((completed) {
+      if (token != _decodeToken) return;
+      final code = completed.getReturnCode();
+      if (!ReturnCode.isSuccess(code)) {
+        decodeFailed = true;
+        decodeError = completed.getLogsAsString() ?? 'code $code';
+      }
+      if (!_decodeDone.isCompleted) _decodeDone.complete();
+    });
+
+    unawaited(
+      session.executeAsync().catchError((Object e) {
+        if (token == _decodeToken) {
+          decodeFailed = true;
+          decodeError = '$e';
+          if (!_decodeDone.isCompleted) _decodeDone.complete();
+        }
+        return session;
+      }),
+    );
+
+    // Brief wait: if demuxer rejects -interpolation, fail fast for retry.
+    final probeUntil = DateTime.now().add(const Duration(milliseconds: 500));
+    while (DateTime.now().isBefore(probeUntil) &&
+        token == _decodeToken &&
+        readOffset == 0 &&
+        !_decodeDone.isCompleted) {
+      await flushAvailable();
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+    if (token != _decodeToken) return false;
+    if (decodeFailed && readOffset == 0 && withInterpolation) {
+      return false;
+    }
+    return true;
+  }
+
+  List<String> _buildArgs({
+    required String force,
+    required Duration startAt,
+    required String outPath,
+    required bool withInterpolation,
+  }) {
+    return <String>[
+      '-hide_banner',
+      '-nostdin',
+      '-y',
+      '-f',
+      force,
+      if (!chip) ...[
+        '-sample_rate',
+        '${format.sampleRate}',
+        if (withInterpolation) ...[
+          '-interpolation',
+          settings.interpolation.ffmpegValue,
+        ],
+      ],
+      '-i',
+      stagingIn.path,
+      if (startAt > Duration.zero) ...[
+        '-ss',
+        (startAt.inMilliseconds / 1000.0).toStringAsFixed(3),
+      ],
+      '-vn',
+      '-f',
+      'f32le',
+      '-acodec',
+      'pcm_f32le',
+      '-ar',
+      '${format.sampleRate}',
+      '-ac',
+      '${format.channels}',
+      outPath,
+    ];
+  }
 
   Future<void> flushAvailable() async {
     if (_stopped) return;
-    if (!await pcmFile.exists()) return;
-    final len = await pcmFile.length();
+    final file = pcmFile;
+    if (file == null || !await file.exists()) return;
+    final len = await file.length();
     if (len <= readOffset) return;
     var available = len - readOffset;
-    available -= available % ModuleLiveEngine.bytesPerFrame;
+    available -= available % bytesPerFrame;
     if (available <= 0) return;
 
-    final raf = await pcmFile.open();
+    final raf = await file.open();
     try {
       await raf.setPosition(readOffset);
-      const maxChunk = 64 * 1024;
+      const maxChunk = 128 * 1024;
       while (available > 0 && !_stopped) {
         final n = available > maxChunk ? maxChunk : available;
-        final aligned = n - (n % ModuleLiveEngine.bytesPerFrame);
+        final aligned = n - (n % bytesPerFrame);
         if (aligned <= 0) break;
         final bytes = await raf.read(aligned);
         if (bytes.isEmpty) break;
@@ -191,22 +279,46 @@ class ModuleLiveSession {
 
   Future<void> pumpRemaining() async {
     try {
-      while (!_stopped && !decodeDone.isCompleted) {
+      while (!_stopped) {
+        while (!_stopped && !_decodeDone.isCompleted) {
+          await flushAvailable();
+          await Future.any([
+            Future<void>.delayed(const Duration(milliseconds: 24)),
+            _decodeDone.future,
+          ]);
+        }
+        if (_stopped) return;
         await flushAvailable();
-        await Future.any([
-          Future<void>.delayed(const Duration(milliseconds: 24)),
-          decodeDone.future,
-        ]);
-      }
-      if (_stopped) return;
-      await flushAvailable();
-      if (isDecodeFailed()) {
-        try {
-          source.abort();
-        } catch (_) {}
+
+        if (decodeFailed) {
+          try {
+            source.abort();
+          } catch (_) {}
+          return;
+        }
+
+        // Loop.file: re-feed the same PcmSource so "repeat this song" keeps
+        // playing. OpenMPT order/pattern restart is applied by libopenmpt when
+        // the song is re-opened (song restart position from the module header).
+        if (songLoop && !_stopped) {
+          _loopGeneration++;
+          seekOffset = Duration.zero;
+          final ok = await beginDecode(
+            startAt: Duration.zero,
+            withInterpolation: _useInterpolation,
+          );
+          if (!ok && !chip) {
+            await beginDecode(
+              startAt: Duration.zero,
+              withInterpolation: false,
+            );
+          }
+          continue;
+        }
+
+        await source.close();
         return;
       }
-      await source.close();
     } catch (_) {
       if (!_stopped) {
         try {
@@ -221,8 +333,9 @@ class ModuleLiveSession {
   Future<void> stop({bool abortPlayback = true}) async {
     if (_stopped) return;
     _stopped = true;
+    songLoop = false;
     try {
-      FFmpegKit.cancel(session);
+      if (_session != null) FFmpegKit.cancel(_session!);
     } catch (_) {}
     try {
       if (abortPlayback) {
@@ -231,14 +344,16 @@ class ModuleLiveSession {
         await source.close();
       }
     } catch (_) {}
-    if (!decodeDone.isCompleted) {
-      decodeDone.complete();
+    if (!_decodeDone.isCompleted) {
+      _decodeDone.complete();
     }
     await _cleanupFiles();
   }
 
   Future<void> _cleanupFiles() async {
-    for (final f in [pcmFile, stagingIn]) {
+    final files = <File>[stagingIn];
+    if (pcmFile != null) files.add(pcmFile!);
+    for (final f in files) {
       try {
         if (await f.exists()) await f.delete();
       } catch (_) {}

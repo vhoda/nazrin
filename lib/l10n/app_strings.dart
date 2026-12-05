@@ -108,8 +108,18 @@ class AppStrings {
   String get appVersion => _es ? 'Versión' : 'Version';
   String get openmptSupport => _es ? 'Soporte OpenMPT' : 'OpenMPT support';
   String get openmptHint => _es
-      ? 'OpenMPT/GME → PCM en vivo (sin WAV); título interno del archivo'
-      : 'OpenMPT/GME → live PCM (no WAV); uses embedded song title';
+      ? 'OpenMPT/GME → PCM float en vivo; título interno del archivo'
+      : 'OpenMPT/GME → live float PCM; uses embedded song title';
+  String get openmptInterpolation =>
+      _es ? 'Interpolación OpenMPT' : 'OpenMPT interpolation';
+  String get openmptInterpolationHint => _es
+      ? 'Resampling del mezclador (default / none / linear / cubic / sinc)'
+      : 'Mixer resampling (default / none / linear / cubic / sinc)';
+  String get openmptSampleRate =>
+      _es ? 'Sample rate de módulos' : 'Module sample rate';
+  String get openmptSampleRateHint => _es
+      ? 'Calidad PCM en vivo (96 kHz recomendado)'
+      : 'Live PCM quality (96 kHz recommended)';
   String get coverArt => _es ? 'Carátulas' : 'Cover art';
   String get coverArtHint => _es
       ? 'Lee cover/folder/front de la carpeta; si no hay, #19191A'
@@ -123,6 +133,9 @@ class AppStrings {
   String get viewOscilloscopeHint => _es
       ? 'Onda master estéreo en vivo (mix PCM)'
       : 'Live stereo master waveform (PCM mix)';
+  String get viewOscilloscopeModuleHint => _es
+      ? 'Una pista/canal del módulo = un osciloscopio independiente'
+      : 'One module channel/track = one independent oscilloscope';
   String get clearCache => _es ? 'Limpiar caché' : 'Clear cache';
   String get clearCacheHint => _es
       ? 'Cola descargada, WAV de módulos y carátulas'

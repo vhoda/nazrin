@@ -16,6 +16,8 @@ import 'ftp_range_proxy.dart';
 import 'local_browser_service.dart';
 import 'media_uri_builder.dart';
 import 'module_live_engine.dart';
+import 'module_probe.dart';
+import 'module_settings.dart';
 import 'module_transcoder.dart';
 import 'queue_prefetch_service.dart';
 
@@ -78,6 +80,9 @@ class PlayerController extends ChangeNotifier {
   int _navToken = 0;
   ModuleLiveSession? _liveModule;
   bool _advancingLive = false;
+  bool _liveSeeking = false;
+  Duration? _moduleDuration;
+  int moduleChannelCount = 2;
 
   TrackItem? get current =>
       index >= 0 && index < queue.length ? queue[index] : null;
@@ -118,6 +123,9 @@ class PlayerController extends ChangeNotifier {
     audioBitrate = null;
     _stableBitrate = null;
     sampleRate = null;
+    _moduleDuration = null;
+    moduleChannelCount = 2;
+    _liveSeeking = false;
     coverBytes = null;
     previousCoverBytes = null;
     await _sessions.clear();
@@ -141,6 +149,7 @@ class PlayerController extends ChangeNotifier {
     if (_player != null) return;
     await _proxy.ensureStarted();
     unawaited(ModuleTranscoder.ensureReady());
+    unawaited(ModuleSettings.instance.ensureLoaded());
     _player = Player();
     _player!.setLogLevel(LogLevel.warn);
     await _player!.setMediaSession(const MediaSession());
@@ -176,25 +185,55 @@ class PlayerController extends ChangeNotifier {
         notifyListeners();
       }),
       _player!.stream.position.listen((value) {
+        if (_liveSeeking) return;
         final live = _liveModule;
-        position = live == null ? value : live.seekOffset + value;
+        if (live == null) {
+          position = value;
+        } else {
+          // songLoop restarts seekOffset at 0; keep bar within probed length.
+          final raw = live.seekOffset + value;
+          final cap = _moduleDuration;
+          if (cap != null && cap > Duration.zero && raw > cap) {
+            position = Duration(
+              milliseconds: raw.inMilliseconds % cap.inMilliseconds,
+            );
+          } else {
+            position = raw;
+          }
+        }
         _scheduleSessionPersist();
         notifyListeners();
       }),
       _player!.stream.duration.listen((value) {
         final live = _liveModule;
-        duration = live == null ? value : live.seekOffset + value;
-        if (switchingTrack && value > Duration.zero && !buffering) {
+        if (live != null) {
+          // Prefer probed module length — never the growing PCM buffer.
+          final probed = _moduleDuration;
+          if (probed != null && probed > Duration.zero) {
+            duration = probed;
+          } else if (value > duration) {
+            duration = live.seekOffset + value;
+          }
+        } else {
+          duration = value;
+        }
+        if (switchingTrack && duration > Duration.zero && !buffering) {
           switchingTrack = false;
         }
         notifyListeners();
       }),
       _player!.stream.completed.listen((done) {
         if (!done || _liveModule == null || _advancingLive) return;
+        // songLoop keeps the PCM source open; completed only fires when loop is off.
+        if (_liveModule?.songLoop == true) return;
         unawaited(_onLiveModuleCompleted());
       }),
       _player!.stream.loop.listen((value) {
         loop = value;
+        final live = _liveModule;
+        if (live != null) {
+          live.songLoop = value == Loop.file;
+        }
         notifyListeners();
       }),
       _player!.stream.shuffle.listen((value) {
@@ -368,6 +407,9 @@ class PlayerController extends ChangeNotifier {
     audioBitrate = null;
     _stableBitrate = null;
     sampleRate = null;
+    _moduleDuration = null;
+    moduleChannelCount = 2;
+    _liveSeeking = false;
     position = Duration.zero;
     duration = Duration.zero;
     buffering = true;
@@ -425,6 +467,14 @@ class PlayerController extends ChangeNotifier {
     _applyModuleTags(track, tags);
     if (gen != _playGeneration) return;
 
+    final probe = await ModuleProbe.probe(local);
+    if (gen != _playGeneration) return;
+    moduleChannelCount = probe.channelCount;
+    if (probe.duration > Duration.zero) {
+      _moduleDuration = probe.duration;
+      duration = probe.duration;
+    }
+
     final qi = queue.indexWhere((t) => t.id == track.id || t.path == track.path);
     final resolved = qi >= 0 ? queue[qi] : track;
     final title = resolved.title.trim().isNotEmpty
@@ -442,10 +492,21 @@ class PlayerController extends ChangeNotifier {
         'album': resolved.album!.trim(),
     };
 
-    sampleRate = ModuleLiveEngine.format.sampleRate;
+    await ModuleSettings.instance.ensureLoaded();
+    sampleRate = ModuleSettings.instance.sampleRate;
     _stableBitrate = null;
     audioBitrate = null;
     fileFormat = extensionOf(resolved.path).toUpperCase();
+
+    final cappedStart = () {
+      var t = startAt < Duration.zero ? Duration.zero : startAt;
+      final cap = _moduleDuration;
+      if (cap != null && cap > Duration.zero && t >= cap) {
+        t = cap - const Duration(milliseconds: 200);
+        if (t < Duration.zero) t = Duration.zero;
+      }
+      return t;
+    }();
 
     try {
       _liveModule = await ModuleLiveEngine.start(
@@ -453,7 +514,8 @@ class PlayerController extends ChangeNotifier {
         moduleFile: local,
         extras: extras,
         play: play,
-        startAt: startAt,
+        startAt: cappedStart,
+        songLoop: loop == Loop.file,
       );
       if (gen != _playGeneration) {
         await _stopLiveModule();
@@ -477,6 +539,7 @@ class PlayerController extends ChangeNotifier {
       if (loop == Loop.file) {
         final track = current;
         if (track == null) return;
+        // Re-open with songLoop so order/pattern restart stays in-engine.
         await playTracks(queue, startIndex: index, play: true);
         return;
       }
@@ -671,23 +734,38 @@ class PlayerController extends ChangeNotifier {
     final live = _liveModule;
     final track = current;
     if (live != null && track != null && needsWavTranscode(track.path)) {
+      if (_liveSeeking) return;
+      var target = value < Duration.zero ? Duration.zero : value;
+      final cap = _moduleDuration ?? duration;
+      if (cap > Duration.zero) {
+        final maxSeek = cap - const Duration(milliseconds: 120);
+        if (target > maxSeek) {
+          target = maxSeek < Duration.zero ? Duration.zero : maxSeek;
+        }
+      }
       final gen = _playGeneration;
       final wasPlaying = playing;
+      _liveSeeking = true;
       switchingTrack = true;
       buffering = true;
+      position = target;
       notifyListeners();
       await _stopLiveModule();
-      if (gen != _playGeneration) return;
+      if (gen != _playGeneration) {
+        _liveSeeking = false;
+        return;
+      }
       try {
         await _playLiveModule(
           track,
           play: wasPlaying,
-          startAt: value < Duration.zero ? Duration.zero : value,
+          startAt: target,
           gen: gen,
         );
-        position = value < Duration.zero ? Duration.zero : value;
+        position = target;
         switchingTrack = false;
         buffering = false;
+        _liveSeeking = false;
         notifyListeners();
       } catch (error) {
         final text = _friendlyError(error);
@@ -695,6 +773,7 @@ class PlayerController extends ChangeNotifier {
         onUserError?.call(text);
         switchingTrack = false;
         buffering = false;
+        _liveSeeking = false;
         notifyListeners();
       }
       return;
