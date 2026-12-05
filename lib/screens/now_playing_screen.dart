@@ -385,11 +385,11 @@ class _SeekBarState extends State<_SeekBar> {
   @override
   Widget build(BuildContext context) {
     final player = widget.player;
-    final maxMs = player.duration.inMilliseconds <= 0
-        ? 1.0
-        : player.duration.inMilliseconds.toDouble();
-    final liveMs = player.position.inMilliseconds.clamp(0, maxMs.toInt());
-    final value = (_dragMs ?? liveMs.toDouble()).clamp(0.0, maxMs);
+    final dur = player.duration;
+    final maxMs = dur.inMilliseconds <= 0 ? 1.0 : dur.inMilliseconds.toDouble();
+    // Keep thumb + label on the same clock (modules: OpenMPT position/duration).
+    final posMs = player.position.inMilliseconds.clamp(0, maxMs.round());
+    final value = (_dragMs ?? posMs.toDouble()).clamp(0.0, maxMs);
 
     return Column(
       children: [

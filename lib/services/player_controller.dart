@@ -418,9 +418,20 @@ class PlayerController extends ChangeNotifier {
   void _setCover(Uint8List bytes) {
     if (isCurrentModule) return;
     coverBytes = bytes;
-    previousCoverBytes = null;
     notifyListeners();
     unawaited(_pushMediaSession());
+    // Keep previous art under the new cover briefly so the blur→clear
+    // transition is visible (same-folder advances used to look stuck).
+    final keep = previousCoverBytes;
+    if (keep == null || keep.isEmpty) return;
+    Timer(const Duration(milliseconds: 520), () {
+      if (identical(previousCoverBytes, keep) ||
+          (previousCoverBytes != null &&
+              previousCoverBytes!.length == keep.length)) {
+        previousCoverBytes = null;
+        notifyListeners();
+      }
+    });
   }
 
   Future<void> _loadFolderCover(TrackItem track, {bool force = false}) async {
@@ -657,10 +668,13 @@ class PlayerController extends ChangeNotifier {
         }
         _openmpt = eng;
         moduleChannelCount = eng.channelCount;
+        // Scrubber must use OpenMPT's own duration clock (probe/FFmpeg
+        // length often disagrees → thumb looks "stuck" mid-track).
         if (eng.duration > Duration.zero) {
           _moduleDuration = eng.duration;
           duration = eng.duration;
         }
+        position = eng.position;
         if (gen != _playGeneration) {
           await _stopLiveModule();
           return;
@@ -1002,13 +1016,13 @@ class PlayerController extends ChangeNotifier {
   }
 
   Future<void> previous() async {
-    if (position > const Duration(seconds: 3)) {
-      await seek(Duration.zero);
-      return;
-    }
     if (queue.isEmpty || index < 0) return;
     final target = index - 1;
+    // Only restart current when there is no previous track.
     if (target < 0) {
+      if (position > const Duration(seconds: 2)) {
+        await seek(Duration.zero);
+      }
       switchingTrack = false;
       notifyListeners();
       return;

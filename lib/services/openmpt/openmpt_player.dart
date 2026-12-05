@@ -35,8 +35,8 @@ class OpenmptEngine {
   Duration get seekOffset => _s.seekOffset;
   set seekOffset(Duration v) => _s.seekOffset = v;
 
-  /// Audible playhead (render position minus PCM still in the buffer).
-  Duration get position => _s.audiblePosition;
+  /// OpenMPT playhead (same clock as [duration] / seek).
+  Duration get position => _s.position;
   bool get songLoop => _s.songLoop;
   set songLoop(bool v) => _s.setSongLoop(v);
   Stream<ModuleChannelScopes> get channelScopes => _s.channelScopes;
@@ -117,15 +117,12 @@ class _Session {
   bool get supportsMute =>
       _modExt != null && _modExt != nullptr && _b.hasMute;
 
-  /// What the user hears ≈ render head minus still-buffered PCM.
-  Duration get audiblePosition {
-    final buffered = source.buffered;
-    final ms = _renderPosition.inMilliseconds - buffered.inMilliseconds;
-    if (ms <= 0) return Duration.zero;
-    if (duration > Duration.zero && ms > duration.inMilliseconds) {
+  Duration get position {
+    if (duration > Duration.zero &&
+        _renderPosition > duration) {
       return duration;
     }
-    return Duration(milliseconds: ms);
+    return _renderPosition < Duration.zero ? Duration.zero : _renderPosition;
   }
 
   static Future<_Session?> start({
@@ -362,10 +359,13 @@ class _Session {
         // ~25 Hz scopes — enough motion, less UI jank.
         if (scopeTick % 3 != 0) continue;
 
+        // Gate: OpenMPT VU is note-velocity based; ignore noise floor so
+        // silent pattern channels stay flat (don't fake activity on all pads).
+        const gate = 0.045;
         for (var c = 0; c < channelCount; c++) {
           if (_muted[c]) {
             vu[c] = 0;
-            smoothVu[c] *= 0.5;
+            smoothVu[c] = 0;
             continue;
           }
           final leftFn = _b.getChannelVuLeft;
@@ -377,27 +377,31 @@ class _Session {
           } else if (monoFn != null) {
             raw = monoFn(_mod, c).abs();
           }
-          vu[c] = raw.clamp(0.0, 1.0);
-          smoothVu[c] = smoothVu[c] * 0.4 + vu[c] * 0.6;
+          if (raw < gate) {
+            vu[c] = 0;
+            smoothVu[c] = 0;
+          } else {
+            vu[c] = raw.clamp(0.0, 1.0);
+            smoothVu[c] = smoothVu[c] * 0.35 + vu[c] * 0.65;
+            if (smoothVu[c] < gate) smoothVu[c] = 0;
+          }
         }
 
-        // Per-channel synthetic waves from OpenMPT VU — never the master mix.
+        // Wave only on channels that are actually sounding.
         for (var c = 0; c < channelCount; c++) {
           final wave = waves[c];
           final level = smoothVu[c];
-          if (_muted[c] || level < 0.001) {
+          if (_muted[c] || level < gate) {
             wave.fillRange(0, wave.length, 0);
             continue;
           }
-          final amp = (level * 0.72).clamp(0.0, 0.78);
-          // Distinct harmonic per channel so pads don't look identical.
-          final step = 0.35 + (c % 5) * 0.11 + level * 0.55;
+          final amp = (level * 0.85).clamp(0.0, 0.8);
+          final step = 0.4 + (c % 7) * 0.09 + level * 0.5;
           for (var i = 0; i < wave.length; i++) {
             phase[c] += step;
             final t = phase[c];
-            // Soft square-ish tracker scope look.
-            final s = math.sin(t) + 0.35 * math.sin(t * 2.0 + c);
-            wave[i] = (s * amp * 0.72).clamp(-0.85, 0.85);
+            final s = math.sin(t) + 0.28 * math.sin(t * 3 + c * 0.7);
+            wave[i] = (s * amp).clamp(-0.85, 0.85);
           }
         }
 

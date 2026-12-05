@@ -40,7 +40,7 @@ class CoverArtView extends StatelessWidget {
     final showBadge = current == null &&
         (formatBadge != null && formatBadge!.trim().isNotEmpty);
     final badge = _normalizeBadge(formatBadge);
-    final showBlur = previous != null && current == null;
+    final showBlur = previous != null;
     final noteSize = (size * 0.28).clamp(18.0, 96.0);
     final pad = (size * 0.06).clamp(6.0, 16.0);
 
@@ -59,6 +59,7 @@ class CoverArtView extends StatelessWidget {
             const ColoredBox(color: AppTheme.missingCover),
             if (fallbackColor != AppTheme.missingCover)
               ColoredBox(color: fallbackColor),
+            // Blurred previous cover while loading / during crossfade.
             if (showBlur)
               ImageFiltered(
                 imageFilter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
@@ -67,9 +68,10 @@ class CoverArtView extends StatelessWidget {
                   fit: BoxFit.cover,
                   width: size,
                   height: size,
+                  gaplessPlayback: true,
                 ),
               ),
-            if (showBlur)
+            if (showBlur && current == null)
               ColoredBox(color: Colors.black.withValues(alpha: 0.22)),
             if (current != null)
               Image.memory(
