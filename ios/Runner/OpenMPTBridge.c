@@ -4,6 +4,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 #include "libopenmpt/libopenmpt.h"
 #include "libopenmpt/libopenmpt_ext.h"
@@ -114,6 +115,35 @@ NAZRIN_EXPORT int nazrin_openmpt_module_ext_get_interface(
     size_t interface_size) {
   return openmpt_module_ext_get_interface(
       mod_ext, interface_id, interface, interface_size);
+}
+
+/// Reliable mute: resolves interactive in C so Dart Struct layout cannot drift.
+NAZRIN_EXPORT int nazrin_openmpt_set_channel_mute(
+    openmpt_module_ext *mod_ext, int32_t channel, int mute) {
+  if (mod_ext == NULL) return 0;
+  openmpt_module_ext_interface_interactive iface;
+  memset(&iface, 0, sizeof(iface));
+  if (!openmpt_module_ext_get_interface(
+          mod_ext, LIBOPENMPT_EXT_C_INTERFACE_INTERACTIVE, &iface,
+          sizeof(iface))) {
+    return 0;
+  }
+  if (iface.set_channel_mute_status == NULL) return 0;
+  return iface.set_channel_mute_status(mod_ext, channel, mute);
+}
+
+NAZRIN_EXPORT int nazrin_openmpt_get_channel_mute(
+    openmpt_module_ext *mod_ext, int32_t channel) {
+  if (mod_ext == NULL) return -1;
+  openmpt_module_ext_interface_interactive iface;
+  memset(&iface, 0, sizeof(iface));
+  if (!openmpt_module_ext_get_interface(
+          mod_ext, LIBOPENMPT_EXT_C_INTERFACE_INTERACTIVE, &iface,
+          sizeof(iface))) {
+    return -1;
+  }
+  if (iface.get_channel_mute_status == NULL) return -1;
+  return iface.get_channel_mute_status(mod_ext, channel);
 }
 
 NAZRIN_EXPORT void nazrin_openmpt_anchor(void) {

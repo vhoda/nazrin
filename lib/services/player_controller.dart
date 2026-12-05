@@ -897,7 +897,28 @@ class PlayerController extends ChangeNotifier {
 
   Future<void> seek(Duration value) async {
     final track = current;
-    final isLive = _liveModule != null || _openmpt != null;
+    final openmpt = _openmpt;
+    // Live OpenMPT seek: jump the module playhead — no engine restart.
+    if (openmpt != null && track != null) {
+      if (_liveSeeking) return;
+      var target = value < Duration.zero ? Duration.zero : value;
+      final cap = _moduleDuration ?? duration;
+      if (cap > Duration.zero) {
+        final maxSeek = cap - const Duration(milliseconds: 80);
+        if (target > maxSeek) {
+          target = maxSeek < Duration.zero ? Duration.zero : maxSeek;
+        }
+      }
+      _liveSeeking = true;
+      position = target;
+      notifyListeners();
+      openmpt.seekTo(target);
+      _liveSeeking = false;
+      notifyListeners();
+      return;
+    }
+
+    final isLive = _liveModule != null;
     if (isLive && track != null && needsWavTranscode(track.path)) {
       if (_liveSeeking) return;
       var target = value < Duration.zero ? Duration.zero : value;

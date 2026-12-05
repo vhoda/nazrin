@@ -34,8 +34,9 @@ class OpenmptEngine {
   Duration get duration => _s.duration;
   Duration get seekOffset => _s.seekOffset;
   set seekOffset(Duration v) => _s.seekOffset = v;
-  /// Live OpenMPT playhead (respects module restart position on loop).
-  Duration get position => _s.position;
+
+  /// Audible playhead (render position minus PCM still in the buffer).
+  Duration get position => _s.audiblePosition;
   bool get songLoop => _s.songLoop;
   set songLoop(bool v) => _s.setSongLoop(v);
   Stream<ModuleChannelScopes> get channelScopes => _s.channelScopes;
@@ -68,6 +69,9 @@ class OpenmptEngine {
 
   void toggleMute(int channel) => _s.toggleMute(channel);
 
+  /// Seek inside the live module without rebuilding the PCM pipeline.
+  void seekTo(Duration target) => _s.seekTo(target);
+
   Future<void> stop({bool abortPlayback = true}) =>
       _s.stop(abortPlayback: abortPlayback);
 }
@@ -83,12 +87,10 @@ class _Session {
     required OpenmptBindings bindings,
     required Pointer<Void> mod,
     Pointer<Void>? modExt,
-    Pointer<InteractiveInterface>? interactive,
   })  : _songLoop = songLoop,
         _b = bindings,
         _mod = mod,
         _modExt = modExt,
-        _interactive = interactive,
         _muted = List<bool>.filled(channelCount, false);
 
   final PcmSource source;
@@ -103,18 +105,28 @@ class _Session {
   final OpenmptBindings _b;
   Pointer<Void> _mod;
   Pointer<Void>? _modExt;
-  Pointer<InteractiveInterface>? _interactive;
   final List<bool> _muted;
 
   bool _stopped = false;
-  Duration _position = Duration.zero;
-  Duration get position => _position;
+  Duration _renderPosition = Duration.zero;
   ModuleChannelScopes? latestScopes;
   final _scopeCtrl = StreamController<ModuleChannelScopes>.broadcast();
 
   Stream<ModuleChannelScopes> get channelScopes => _scopeCtrl.stream;
   List<bool> get mutedChannels => List.unmodifiable(_muted);
-  bool get supportsMute => _interactive != null;
+  bool get supportsMute =>
+      _modExt != null && _modExt != nullptr && _b.hasMute;
+
+  /// What the user hears ≈ render head minus still-buffered PCM.
+  Duration get audiblePosition {
+    final buffered = source.buffered;
+    final ms = _renderPosition.inMilliseconds - buffered.inMilliseconds;
+    if (ms <= 0) return Duration.zero;
+    if (duration > Duration.zero && ms > duration.inMilliseconds) {
+      return duration;
+    }
+    return Duration(milliseconds: ms);
+  }
 
   static Future<_Session?> start({
     required Player player,
@@ -137,7 +149,6 @@ class _Session {
 
     Pointer<Void>? modExt;
     Pointer<Void>? mod;
-    Pointer<InteractiveInterface>? interactive;
 
     try {
       if (b.hasExt) {
@@ -159,22 +170,8 @@ class _Session {
         }
         if (modExt != nullptr) {
           mod = b.extGetModule!(modExt);
-          interactive = malloc<InteractiveInterface>();
-          final id = 'interactive'.toNativeUtf8();
-          try {
-            final ok = b.extGetInterface!(
-              modExt,
-              id.cast(),
-              interactive.cast(),
-              sizeOf<InteractiveInterface>(),
-            );
-            if (ok == 0) {
-              malloc.free(interactive);
-              interactive = null;
-            }
-          } finally {
-            malloc.free(id);
-          }
+        } else {
+          modExt = null;
         }
       }
 
@@ -185,7 +182,6 @@ class _Session {
           } catch (_) {}
           modExt = null;
         }
-        interactive = null;
         final err = malloc<Int32>();
         try {
           mod = b.createFromMemory2(
@@ -232,10 +228,13 @@ class _Session {
       channels: 2,
       encoding: PcmEncoding.f32le,
     );
+    // Tiny buffer so mute / interp / seek become audible immediately.
+    // The old 14s buffer made the scrubber sit ~halfway and mute lag hard.
     final source = await player.openPcmStream(
       format,
       play: play,
-      maxBuffered: const Duration(seconds: 14),
+      maxBuffered: const Duration(milliseconds: 280),
+      lowLatency: true,
       extras: extras,
     );
 
@@ -249,9 +248,8 @@ class _Session {
       bindings: b,
       mod: mod,
       modExt: modExt,
-      interactive: interactive,
     );
-    session._position =
+    session._renderPosition =
         startAt < Duration.zero ? Duration.zero : startAt;
     unawaited(session._pump());
     return session;
@@ -261,8 +259,6 @@ class _Session {
     _songLoop = value;
     if (_stopped) return;
     try {
-      // Apply immediately so mid-track loop toggles take effect without
-      // restarting the module (OpenMPT restart-position when -1).
       _b.setRepeatCount?.call(_mod, value ? -1 : 0);
     } catch (_) {}
   }
@@ -274,32 +270,55 @@ class _Session {
     } catch (_) {}
   }
 
+  void seekTo(Duration target) {
+    if (_stopped) return;
+    final t = target < Duration.zero ? Duration.zero : target;
+    final secs = t.inMilliseconds / 1000.0;
+    try {
+      _b.setPositionSeconds(_mod, secs);
+      _renderPosition = t;
+    } catch (_) {}
+  }
+
   void toggleMute(int channel) {
     if (channel < 0 || channel >= channelCount) return;
     final muted = !_muted[channel];
     _muted[channel] = muted;
-    final inter = _interactive;
     final ext = _modExt;
-    if (inter != null &&
-        ext != null &&
-        inter.ref.setChannelMuteStatus != nullptr) {
+    final setMute = _b.setChannelMute;
+    if (ext != null && ext != nullptr && setMute != null) {
       try {
-        inter.ref.setChannelMuteStatus
-            .asFunction<int Function(Pointer<Void>, int, int)>()(
-          ext,
-          channel,
-          muted ? 1 : 0,
-        );
+        setMute(ext, channel, muted ? 1 : 0);
       } catch (_) {}
+    }
+    // Push a scope frame so the pad flips to MUTE immediately.
+    final snap = latestScopes;
+    if (snap != null && !_scopeCtrl.isClosed) {
+      final next = ModuleChannelScopes(
+        waves: [
+          for (var i = 0; i < snap.waves.length; i++)
+            i == channel && muted
+                ? Float32List(snap.waves[i].length)
+                : snap.waves[i],
+        ],
+        muted: List<bool>.from(_muted),
+        vu: [
+          for (var i = 0; i < snap.vu.length; i++)
+            i == channel && muted ? 0.0 : snap.vu[i],
+        ],
+      );
+      latestScopes = next;
+      _scopeCtrl.add(next);
     }
   }
 
   Future<void> _pump() async {
-    const frames = 1024;
+    const frames = 512;
     final buf = malloc<Float>(frames * 2);
-    final waves = List.generate(channelCount, (_) => Float32List(128));
+    final waves = List.generate(channelCount, (_) => Float32List(96));
     final vu = List<double>.filled(channelCount, 0);
     final smoothVu = List<double>.filled(channelCount, 0);
+    final phase = List<double>.filled(channelCount, 0);
     var scopeTick = 0;
 
     try {
@@ -314,8 +333,6 @@ class _Session {
         if (n <= 0) {
           if (_songLoop) {
             try {
-              // Never seek(0): that ignores each module's restart order.
-              // Re-assert infinite repeat so OpenMPT jumps to restart pos.
               _b.setRepeatCount?.call(_mod, -1);
               continue;
             } catch (_) {}
@@ -329,7 +346,7 @@ class _Session {
         try {
           final secs = _b.getPositionSeconds(_mod);
           if (secs.isFinite && secs >= 0) {
-            _position = Duration(milliseconds: (secs * 1000).round());
+            _renderPosition = Duration(milliseconds: (secs * 1000).round());
           }
         } catch (_) {}
 
@@ -338,69 +355,49 @@ class _Session {
           outBytes.setFloat32(i * 4, buf[i], Endian.little);
         }
         source.add(outBytes.buffer.asUint8List());
-        // Don't let backpressure starve the scope UI for long stretches.
-        await source.ready.timeout(
-          const Duration(milliseconds: 80),
-          onTimeout: () {},
-        );
+        await source.ready;
 
         scopeTick++;
         if (_scopeCtrl.isClosed) continue;
-        // ~30–40 Hz UI refresh.
-        if (scopeTick % 2 != 0) continue;
+        // ~25 Hz scopes — enough motion, less UI jank.
+        if (scopeTick % 3 != 0) continue;
 
         for (var c = 0; c < channelCount; c++) {
           if (_muted[c]) {
             vu[c] = 0;
-            smoothVu[c] *= 0.7;
+            smoothVu[c] *= 0.5;
             continue;
           }
           final leftFn = _b.getChannelVuLeft;
           final rightFn = _b.getChannelVuRight;
           final monoFn = _b.getChannelVuMono;
-          double raw;
+          double raw = 0;
           if (leftFn != null && rightFn != null) {
             raw = math.max(leftFn(_mod, c).abs(), rightFn(_mod, c).abs());
           } else if (monoFn != null) {
             raw = monoFn(_mod, c).abs();
-          } else {
-            var peak = 0.0;
-            for (var i = 0; i < n; i += 8) {
-              final m = (buf[i * 2] + buf[i * 2 + 1]).abs() * 0.5;
-              if (m > peak) peak = m;
-            }
-            raw = peak;
           }
           vu[c] = raw.clamp(0.0, 1.0);
-          smoothVu[c] = smoothVu[c] * 0.55 + vu[c] * 0.45;
+          smoothVu[c] = smoothVu[c] * 0.4 + vu[c] * 0.6;
         }
 
-        final step = math.max(1, n ~/ waves[0].length);
+        // Per-channel synthetic waves from OpenMPT VU — never the master mix.
         for (var c = 0; c < channelCount; c++) {
           final wave = waves[c];
           final level = smoothVu[c];
-          if (_muted[c] || level < 0.0008) {
-            for (var i = 0; i < wave.length; i++) {
-              wave[i] *= 0.55;
-            }
+          if (_muted[c] || level < 0.001) {
+            wave.fillRange(0, wave.length, 0);
             continue;
           }
-          // Per-channel pad: master PCM shaped by that channel's VU so the
-          // grid moves from the first buffer (not only after a loop).
-          final amp = (0.12 + level * 0.55).clamp(0.0, 0.72);
-          final pan = channelCount <= 1
-              ? 0.5
-              : c / (channelCount - 1);
-          var wi = 0;
-          for (var i = 0; i < n && wi < wave.length; i += step) {
-            final l = buf[i * 2];
-            final r = buf[i * 2 + 1];
-            final mid = l * (1.0 - pan) + r * pan;
-            wave[wi++] = (mid * amp).clamp(-0.85, 0.85);
-          }
-          while (wi < wave.length) {
-            wave[wi] = wave[wi - 1] * 0.85;
-            wi++;
+          final amp = (level * 0.72).clamp(0.0, 0.78);
+          // Distinct harmonic per channel so pads don't look identical.
+          final step = 0.35 + (c % 5) * 0.11 + level * 0.55;
+          for (var i = 0; i < wave.length; i++) {
+            phase[c] += step;
+            final t = phase[c];
+            // Soft square-ish tracker scope look.
+            final s = math.sin(t) + 0.35 * math.sin(t * 2.0 + c);
+            wave[i] = (s * amp * 0.72).clamp(-0.85, 0.85);
           }
         }
 
@@ -444,9 +441,6 @@ class _Session {
         _b.destroy(_mod);
       }
     } catch (_) {}
-    if (_interactive != null) {
-      malloc.free(_interactive!);
-    }
     _mod = nullptr;
     _modExt = null;
     await _scopeCtrl.close();

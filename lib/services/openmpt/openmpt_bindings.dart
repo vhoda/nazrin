@@ -116,11 +116,17 @@ class OpenmptBindings {
     int size,
   )? extGetInterface;
 
+  /// C-side interactive mute (avoids Dart Struct layout mismatch).
+  int Function(Pointer<Void> modExt, int channel, int mute)? setChannelMute;
+  int Function(Pointer<Void> modExt, int channel)? getChannelMute;
+
   bool get hasExt =>
       extCreateFromMemory != null &&
       extGetModule != null &&
       extDestroy != null &&
       extGetInterface != null;
+
+  bool get hasMute => setChannelMute != null;
 
   bool get hasRepeatCount => setRepeatCount != null;
   bool get hasChannelVu =>
@@ -292,6 +298,20 @@ class OpenmptBindings {
       extDestroy = null;
       extGetInterface = null;
     }
+
+    setChannelMute = _tryBind(
+      'nazrin_openmpt_set_channel_mute',
+      'nazrin_openmpt_set_channel_mute',
+      (name) => _lib.lookupFunction<
+          Int32 Function(Pointer<Void>, Int32, Int32),
+          int Function(Pointer<Void>, int, int)>(name),
+    );
+    getChannelMute = _tryBind(
+      'nazrin_openmpt_get_channel_mute',
+      'nazrin_openmpt_get_channel_mute',
+      (name) => _lib.lookupFunction<Int32 Function(Pointer<Void>, Int32),
+          int Function(Pointer<Void>, int)>(name),
+    );
   }
 
   String _sym(String primary, String fallback) {

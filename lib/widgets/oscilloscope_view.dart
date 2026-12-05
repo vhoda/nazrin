@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
 import 'dart:typed_data';
-
 import 'package:flutter/scheduler.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mpv_audio_kit/mpv_audio_kit.dart';
@@ -12,8 +11,8 @@ import '../theme/app_theme.dart';
 /// Oscilloscope fed from mpv PCM and/or OpenMPT channel scopes.
 ///
 /// Non-modules: master stereo (L/R).
-/// Modules: tracker-style squares per channel (tap = mute), like classic
-/// module players.
+/// Modules: tracker-style squares per channel (tap = mute). Waves come from
+/// OpenMPT per-channel VU — never a copy of the final stereo mix.
 class OscilloscopeView extends StatefulWidget {
   const OscilloscopeView({
     super.key,
@@ -42,14 +41,17 @@ class OscilloscopeView extends StatefulWidget {
   State<OscilloscopeView> createState() => _OscilloscopeViewState();
 }
 
-class _OscilloscopeViewState extends State<OscilloscopeView> {
+class _OscilloscopeViewState extends State<OscilloscopeView>
+    with SingleTickerProviderStateMixin {
   StreamSubscription<PcmFrame>? _pcmSub;
   StreamSubscription<ModuleChannelScopes>? _scopeSub;
+  Ticker? _ticker;
   List<double> _left = const [];
   List<double> _right = const [];
   List<Float32List> _waves = const [];
   List<bool> _muted = const [];
-  bool _scheduled = false;
+  List<double> _vu = const [];
+  bool _dirty = false;
 
   int get _laneCount {
     if (!widget.moduleMode) return 2;
@@ -74,13 +76,12 @@ class _OscilloscopeViewState extends State<OscilloscopeView> {
         oldWidget.channelCount != widget.channelCount) {
       _pcmSub?.cancel();
       _scopeSub?.cancel();
+      _ticker?.dispose();
+      _ticker = null;
       _listen();
     } else if (widget.latestScopes != null &&
-        widget.latestScopes != oldWidget.latestScopes &&
-        _waves.isEmpty) {
-      _waves = widget.latestScopes!.waves;
-      _muted = widget.latestScopes!.muted;
-      _schedulePaint();
+        widget.latestScopes != oldWidget.latestScopes) {
+      _applySnap(widget.latestScopes!);
     }
   }
 
@@ -88,22 +89,33 @@ class _OscilloscopeViewState extends State<OscilloscopeView> {
     if (widget.moduleMode && widget.moduleScopes != null) {
       final seed = widget.latestScopes;
       if (seed != null) {
-        _waves = seed.waves;
-        _muted = seed.muted;
-        _schedulePaint();
+        _applySnap(seed);
       } else if (_waves.isEmpty) {
-        _waves = List.generate(_laneCount, (_) => Float32List(128));
+        _waves = List.generate(_laneCount, (_) => Float32List(96));
+        _vu = List<double>.filled(_laneCount, 0);
       }
       _scopeSub = widget.moduleScopes!.listen((snap) {
         if (!mounted) return;
-        _waves = snap.waves;
-        _muted = snap.muted;
-        _schedulePaint();
+        _applySnap(snap);
       });
+      // Steady 20 fps paint — avoids flood of setState from the pump.
+      _ticker = createTicker((_) {
+        if (!_dirty || !mounted) return;
+        _dirty = false;
+        setState(() {});
+      })
+        ..start();
       return;
     }
 
     _pcmSub = widget.pcm.listen(_ingestStereo);
+  }
+
+  void _applySnap(ModuleChannelScopes snap) {
+    _waves = snap.waves;
+    _muted = snap.muted;
+    _vu = snap.vu;
+    _dirty = true;
   }
 
   void _ingestStereo(PcmFrame frame) {
@@ -119,22 +131,14 @@ class _OscilloscopeViewState extends State<OscilloscopeView> {
     }
     _left = left;
     _right = right;
-    _schedulePaint();
-  }
-
-  void _schedulePaint() {
-    if (_scheduled) return;
-    _scheduled = true;
-    SchedulerBinding.instance.addPostFrameCallback((_) {
-      _scheduled = false;
-      if (mounted) setState(() {});
-    });
+    if (mounted) setState(() {});
   }
 
   @override
   void dispose() {
     _pcmSub?.cancel();
     _scopeSub?.cancel();
+    _ticker?.dispose();
     super.dispose();
   }
 
@@ -152,6 +156,7 @@ class _OscilloscopeViewState extends State<OscilloscopeView> {
                   laneCount: _laneCount,
                   waves: _waves,
                   muted: _muted,
+                  vu: _vu,
                   onToggleMute: widget.onToggleMute,
                 )
               : CustomPaint(
@@ -169,12 +174,14 @@ class _ModuleChannelGrid extends StatelessWidget {
     required this.laneCount,
     required this.waves,
     required this.muted,
+    required this.vu,
     required this.onToggleMute,
   });
 
   final int laneCount;
   final List<Float32List> waves;
   final List<bool> muted;
+  final List<double> vu;
   final ValueChanged<int>? onToggleMute;
 
   @override
@@ -190,7 +197,8 @@ class _ModuleChannelGrid extends StatelessWidget {
                 ? 3
                 : 4;
         final rows = (lanes / cols).ceil();
-        final cellW = (constraints.maxWidth - pad * 2 - gap * (cols - 1)) / cols;
+        final cellW =
+            (constraints.maxWidth - pad * 2 - gap * (cols - 1)) / cols;
         final cellH =
             (constraints.maxHeight - pad * 2 - gap * (rows - 1)) / rows;
 
@@ -208,6 +216,7 @@ class _ModuleChannelGrid extends StatelessWidget {
                     index: i,
                     samples: i < waves.length ? waves[i] : null,
                     muted: i < muted.length ? muted[i] : false,
+                    vu: i < vu.length ? vu[i] : 0,
                     onTap: onToggleMute == null ? null : () => onToggleMute!(i),
                   ),
                 ),
@@ -224,12 +233,14 @@ class _ChannelPad extends StatelessWidget {
     required this.index,
     required this.samples,
     required this.muted,
+    required this.vu,
     required this.onTap,
   });
 
   final int index;
   final Float32List? samples;
   final bool muted;
+  final double vu;
   final VoidCallback? onTap;
 
   @override
@@ -276,7 +287,7 @@ class _ChannelPad extends StatelessWidget {
                     ),
                   ),
                 )
-              else
+              else ...[
                 Positioned.fill(
                   child: Padding(
                     padding: const EdgeInsets.fromLTRB(4, 14, 4, 4),
@@ -288,6 +299,21 @@ class _ChannelPad extends StatelessWidget {
                     ),
                   ),
                 ),
+                Positioned(
+                  left: 4,
+                  right: 4,
+                  bottom: 3,
+                  height: 3,
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(2),
+                    child: LinearProgressIndicator(
+                      value: vu.clamp(0.0, 1.0),
+                      backgroundColor: Colors.white.withValues(alpha: 0.06),
+                      color: const Color(0xFF5CFF6A).withValues(alpha: 0.7),
+                    ),
+                  ),
+                ),
+              ],
             ],
           ),
         ),
@@ -315,7 +341,6 @@ class _ChannelPainter extends CustomPainter {
     final path = Path();
     for (var i = 0; i < samples.length; i++) {
       final x = i / (samples.length - 1) * size.width;
-      // samples already amplitude-capped for vol 64
       final y = midY + samples[i].clamp(-1.0, 1.0) * amp;
       if (i == 0) {
         path.moveTo(x, y);
