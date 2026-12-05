@@ -64,6 +64,12 @@ class AppStrings {
   String get invalidPort => _es ? 'Puerto inválido' : 'Invalid port';
   String get shares => 'Shares';
   String get folder => _es ? 'Carpeta' : 'Folder';
+  String get playAll => _es ? 'Reproducir todos' : 'Play all';
+  String get playAllHint => _es
+      ? 'Desde el primero hasta el final de esta carpeta'
+      : 'From the first track to the end of this folder';
+  String get noAudioInFolder =>
+      _es ? 'No hay audio en esta carpeta' : 'No audio in this folder';
   String get emptyQueue => _es ? 'La cola está vacía' : 'The queue is empty';
   String get nothingPlaying => _es ? 'Nada en reproducción' : 'Nothing playing';
   String get unknownArtist => _es ? 'Artista desconocido' : 'Unknown artist';

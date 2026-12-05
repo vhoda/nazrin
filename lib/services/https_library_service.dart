@@ -276,7 +276,7 @@ class HttpsLibraryService {
           body: jsonEncode({
             'device_id': deviceId,
             'platform': platform,
-            'app_version': '1.3.14+29',
+            'app_version': '1.3.15+30',
           }),
         )
         .timeout(const Duration(seconds: 10));

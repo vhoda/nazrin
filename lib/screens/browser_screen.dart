@@ -185,9 +185,8 @@ class _BrowserScreenState extends State<BrowserScreen> {
     );
   }
 
-  Future<void> _playFrom(RemoteEntry entry) async {
+  List<TrackItem> _tracksInFolder() {
     final audios = _entries.where((e) => e.isAudio).toList();
-    final start = audios.indexWhere((e) => e.path == entry.path);
     final folderLabel =
         fileNameOf(widget.path).isEmpty ? null : fileNameOf(widget.path);
     final tracks = <TrackItem>[];
@@ -218,10 +217,38 @@ class _BrowserScreenState extends State<BrowserScreen> {
         ),
       );
     }
+    return tracks;
+  }
+
+  Future<void> _playFrom(RemoteEntry entry) async {
+    final tracks = _tracksInFolder();
+    if (tracks.isEmpty) return;
+    final start = tracks.indexWhere((t) => t.path == entry.path);
     try {
       await context.read<PlayerController>().playTracks(
             tracks,
             startIndex: start < 0 ? 0 : start,
+          );
+    } catch (error) {
+      if (mounted) {
+        TopToast.show(context, message: '$error');
+      }
+    }
+  }
+
+  Future<void> _playAll() async {
+    final s = AppStrings.of(context);
+    final tracks = _tracksInFolder();
+    if (tracks.isEmpty) {
+      if (mounted) {
+        TopToast.show(context, message: s.noAudioInFolder, isError: false);
+      }
+      return;
+    }
+    try {
+      await context.read<PlayerController>().playTracks(
+            tracks,
+            startIndex: 0,
           );
     } catch (error) {
       if (mounted) {
@@ -347,48 +374,63 @@ class _BrowserScreenState extends State<BrowserScreen> {
               padding: const EdgeInsets.only(bottom: 100),
               itemCount: _entries.isEmpty ? 0 : 1,
               itemBuilder: (context, _) {
-                return InsetGroup(
+                final hasAudio = _entries.any((e) => e.isAudio);
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    for (final entry in _entries)
-                      InsetTile(
-                        title: entry.isDirectory
-                            ? entry.name
-                            : parseTrackName(entry.name).title,
-                        subtitle: entry.isDirectory
-                            ? s.folder
-                            : _subtitleFor(entry, s),
-                        tileColor: !entry.isDirectory &&
-                                entry.path == highlightPath
-                            ? AppTheme.playerPrimary.withValues(alpha: 0.16)
-                            : null,
-                        titleColor: !entry.isDirectory &&
-                                entry.path == highlightPath
-                            ? AppTheme.playerPrimarySoft
-                            : null,
-                        subtitleColor: !entry.isDirectory &&
-                                entry.path == highlightPath
-                            ? AppTheme.playerPrimarySoft
-                                .withValues(alpha: 0.85)
-                            : null,
-                        leading: entry.isDirectory
-                            ? const Icon(Icons.folder_rounded)
-                            : CoverArtView(
-                                bytes: _folderCover,
-                                size: 44,
-                                borderRadius: 10,
-                                fallbackColor: AppTheme.missingCover,
-                                formatBadge: _folderCover == null
-                                    ? '.${extensionOf(entry.name)}'
-                                    : null,
-                              ),
-                        onTap: () {
-                          if (entry.isDirectory) {
-                            _openDirectory(entry);
-                          } else if (entry.isAudio) {
-                            _playFrom(entry);
-                          }
-                        },
+                    if (hasAudio)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+                        child: FilledButton.tonalIcon(
+                          onPressed: _playAll,
+                          icon: const Icon(Icons.playlist_play_rounded),
+                          label: Text(s.playAll),
+                        ),
                       ),
+                    InsetGroup(
+                      children: [
+                        for (final entry in _entries)
+                          InsetTile(
+                            title: entry.isDirectory
+                                ? entry.name
+                                : parseTrackName(entry.name).title,
+                            subtitle: entry.isDirectory
+                                ? s.folder
+                                : _subtitleFor(entry, s),
+                            tileColor: !entry.isDirectory &&
+                                    entry.path == highlightPath
+                                ? AppTheme.playerPrimary.withValues(alpha: 0.16)
+                                : null,
+                            titleColor: !entry.isDirectory &&
+                                    entry.path == highlightPath
+                                ? AppTheme.playerPrimarySoft
+                                : null,
+                            subtitleColor: !entry.isDirectory &&
+                                    entry.path == highlightPath
+                                ? AppTheme.playerPrimarySoft
+                                    .withValues(alpha: 0.85)
+                                : null,
+                            leading: entry.isDirectory
+                                ? const Icon(Icons.folder_rounded)
+                                : CoverArtView(
+                                    bytes: _folderCover,
+                                    size: 44,
+                                    borderRadius: 10,
+                                    fallbackColor: AppTheme.missingCover,
+                                    formatBadge: _folderCover == null
+                                        ? '.${extensionOf(entry.name)}'
+                                        : null,
+                                  ),
+                            onTap: () {
+                              if (entry.isDirectory) {
+                                _openDirectory(entry);
+                              } else if (entry.isAudio) {
+                                _playFrom(entry);
+                              }
+                            },
+                          ),
+                      ],
+                    ),
                   ],
                 );
               },

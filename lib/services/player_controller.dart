@@ -395,19 +395,17 @@ class PlayerController extends ChangeNotifier {
           unawaited(_onLiveModuleCompleted());
           return;
         }
-        // Fires only after the *last* mpv playlist entry. With next queued,
-        // lock-screen advance is handled by playlist change; this covers
-        // the final track / single-item fallback.
-        unawaited(_onNormalTrackCompleted());
+        // Last playlist entry / single-item — take over like a skip so we
+        // always scrobble then open the next Nazrin queue item.
+        unawaited(_onNaturalTrackEnd());
       }),
       _player!.stream.eofReached.listen((eof) {
         if (!eof || _advancingTrack) return;
         if (_openmpt != null || _liveModule != null) return;
-        // Auto-advance with next queued (lock screen / background): eof fires
-        // per file even when playlist.length > 1. Always scrobble the session
-        // that just ended — do not wait for completed (last item only).
-        _commitHistory();
-        if (current != null) _beginListenSession();
+        // Mid-playlist eof (next was queued for lock screen): same path as
+        // skip — commit session then playTracks(next). Do not rely on mpv
+        // silently advancing without a scrobble.
+        unawaited(_onNaturalTrackEnd());
       }),
       _player!.stream.loop.listen((value) {
         if (loop != value) {
@@ -620,7 +618,7 @@ class PlayerController extends ChangeNotifier {
     queue = List.of(tracks);
     index = startIndex.clamp(0, queue.length - 1);
     lastPlayed = queue[index];
-    _beginListenSession();
+    _beginListenSession(forceRunning: play);
     switchingTrack = true;
     _beginCoverTransition(forTrack: queue[index], fromTrack: fromTrack);
     metadata = {};
@@ -669,7 +667,9 @@ class PlayerController extends ChangeNotifier {
       if (_skipSuperseded(startIndex, gen)) return;
       switchingTrack = false;
       buffering = false;
-      if (play || playing) _listenRunningSince ??= DateTime.now();
+      if (play || playing) {
+        _listenRunningSince ??= DateTime.now();
+      }
       notifyListeners();
       _finishCoverTransition();
       unawaited(_pushMediaSession());
@@ -863,41 +863,26 @@ class PlayerController extends ChangeNotifier {
 
   Future<void> _onLiveModuleCompleted() async {
     if (_advancingTrack || (_liveModule == null && _openmpt == null)) return;
-    _advancingTrack = true;
-    try {
-      // Natural end (foreground, lock screen, or background).
-      _commitHistory();
-      if (loop == Loop.file) {
-        final track = current;
-        if (track == null) return;
-        await playTracks(queue, startIndex: index, play: true);
-        return;
-      }
-      if (index + 1 < queue.length) {
-        await next();
-      } else if (loop == Loop.playlist && queue.isNotEmpty) {
-        await playTracks(queue, startIndex: 0, play: true);
-      }
-    } finally {
-      _advancingTrack = false;
-    }
+    await _onNaturalTrackEnd();
   }
 
-  Future<void> _onNormalTrackCompleted() async {
+  /// Song finished by itself (foreground, lock, or background).
+  /// Same contract as a user skip: one scrobble, then open the next track
+  /// through [playTracks] so we never depend on mpv's silent playlist hop.
+  Future<void> _onNaturalTrackEnd() async {
     if (_advancingTrack) return;
     _advancingTrack = true;
     try {
-      // Last playlist entry / single-item fallback — always scrobble the end.
       _commitHistory();
+      if (queue.isEmpty || index < 0) return;
       if (loop == Loop.file) {
-        final track = current;
-        if (track == null) return;
         await playTracks(queue, startIndex: index, play: true);
         return;
       }
-      if (index + 1 < queue.length) {
-        await next();
-      } else if (loop == Loop.playlist && queue.isNotEmpty) {
+      final nextIdx = index + 1;
+      if (nextIdx < queue.length) {
+        await playTracks(queue, startIndex: nextIdx, play: true);
+      } else if (loop == Loop.playlist) {
         await playTracks(queue, startIndex: 0, play: true);
       }
     } finally {
@@ -957,10 +942,12 @@ class PlayerController extends ChangeNotifier {
   }
 
   void _onPlaylistChanged(Playlist playlist) {
+    // Natural end is owned by [_onNaturalTrackEnd] (commit + playTracks).
+    // Ignore mpv's own hop so we don't double-advance or wipe the session.
+    if (_advancingTrack) return;
     final newIndex = _queueIndexForMedia(playlist.current);
     if (newIndex != null && newIndex != index) {
-      // Playlist auto-advance (incl. lock screen). Snapshot commit — eof may
-      // have already flushed; empty second commit is a no-op (<5s).
+      // Rare: mpv moved before our eof handler — still scrobble, then sync.
       _commitHistory();
       final fromTrack = current;
       index = newIndex;
@@ -974,8 +961,7 @@ class PlayerController extends ChangeNotifier {
       audioBitrate = null;
       sampleRate = null;
       position = Duration.zero;
-      _beginListenSession();
-      // Keep mpv fed while locked — append more ahead of the new current.
+      _beginListenSession(forceRunning: true);
       unawaited(_enqueueMpvAhead(_playGeneration));
       unawaited(_prefetchAround());
       unawaited(_loadFolderCover(queue[index]));
@@ -985,7 +971,7 @@ class PlayerController extends ChangeNotifier {
         if (index != newIndex) return;
         switchingTrack = false;
         buffering = false;
-        if (playing) _listenRunningSince ??= DateTime.now();
+        _listenRunningSince ??= DateTime.now();
         notifyListeners();
         _finishCoverTransition();
         unawaited(_pushMediaSession());
@@ -1589,7 +1575,7 @@ class PlayerController extends ChangeNotifier {
   static const _longPauseBeforeScrobble = Duration(seconds: 30);
   static const _pendingScrobbleFile = 'nazrin_pending_scrobbles_v1.json';
 
-  void _beginListenSession() {
+  void _beginListenSession({bool forceRunning = false}) {
     _longPauseCommit?.cancel();
     _listenFlushWallClock();
     _listenAccumulated = Duration.zero;
@@ -1602,9 +1588,9 @@ class PlayerController extends ChangeNotifier {
     _listenAlbum = displayAlbum.isEmpty ? track?.album : displayAlbum;
     _listenDurationMs =
         duration > Duration.zero ? duration.inMilliseconds : null;
-    // Arm immediately when audio is already flowing (auto-advance / lock
-    // screen). Waiting only for playWhenReady misses background advances.
-    if (playing && !buffering) {
+    // Auto-advance often keeps playWhenReady==true without a new edge —
+    // forceRunning arms the wall clock so the next natural end can scrobble.
+    if (forceRunning || (playing && !buffering)) {
       _listenRunningSince = _listenStartedAt;
     }
   }
