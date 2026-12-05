@@ -87,11 +87,11 @@ class _Session {
     required OpenmptBindings bindings,
     required Pointer<Void> mod,
     Pointer<Void>? modExt,
-  })  : _songLoop = songLoop,
-        _b = bindings,
-        _mod = mod,
-        _modExt = modExt,
-        _muted = List<bool>.filled(channelCount, false);
+  }) : _songLoop = songLoop,
+       _b = bindings,
+       _mod = mod,
+       _modExt = modExt,
+       _muted = List<bool>.filled(channelCount, false);
 
   final PcmSource source;
   final PcmFormat format;
@@ -108,21 +108,28 @@ class _Session {
   final List<bool> _muted;
 
   bool _stopped = false;
-  Duration _renderPosition = Duration.zero;
+  /// Sample-accurate playhead (get_position_seconds lies with restart/loop).
+  int _clockSamples = 0;
   ModuleChannelScopes? latestScopes;
   final _scopeCtrl = StreamController<ModuleChannelScopes>.broadcast();
 
   Stream<ModuleChannelScopes> get channelScopes => _scopeCtrl.stream;
   List<bool> get mutedChannels => List.unmodifiable(_muted);
-  bool get supportsMute =>
-      _modExt != null && _modExt != nullptr && _b.hasMute;
+  bool get supportsMute => _modExt != null && _modExt != nullptr && _b.hasMute;
 
   Duration get position {
-    if (duration > Duration.zero &&
-        _renderPosition > duration) {
-      return duration;
+    final rate = format.sampleRate;
+    if (rate <= 0 || _clockSamples <= 0) return Duration.zero;
+    var ms = (_clockSamples * 1000) ~/ rate;
+    if (duration > Duration.zero) {
+      final cap = duration.inMilliseconds;
+      if (_songLoop && cap > 0) {
+        ms = ms % cap;
+      } else if (ms > cap) {
+        ms = cap;
+      }
     }
-    return _renderPosition < Duration.zero ? Duration.zero : _renderPosition;
+    return Duration(milliseconds: ms);
   }
 
   static Future<_Session?> start({
@@ -202,8 +209,7 @@ class _Session {
 
     if (mod == nullptr) return null;
 
-    final channels =
-        math.max(1, b.getNumChannels?.call(mod) ?? 4).clamp(1, 64);
+    final channels = math.max(1, b.getNumChannels?.call(mod) ?? 4).clamp(1, 64);
     b.setRepeatCount?.call(mod, 0);
     final secs = b.getDurationSeconds(mod);
     final duration = (secs.isFinite && secs > 0.05)
@@ -246,8 +252,9 @@ class _Session {
       mod: mod,
       modExt: modExt,
     );
-    session._renderPosition =
-        startAt < Duration.zero ? Duration.zero : startAt;
+    final start = startAt < Duration.zero ? Duration.zero : startAt;
+    session._clockSamples =
+        ((start.inMilliseconds / 1000.0) * format.sampleRate).round();
     unawaited(session._pump());
     return session;
   }
@@ -273,7 +280,8 @@ class _Session {
     final secs = t.inMilliseconds / 1000.0;
     try {
       _b.setPositionSeconds(_mod, secs);
-      _renderPosition = t;
+      _clockSamples =
+          ((t.inMilliseconds / 1000.0) * format.sampleRate).round();
     } catch (_) {}
   }
 
@@ -340,12 +348,7 @@ class _Session {
           return;
         }
 
-        try {
-          final secs = _b.getPositionSeconds(_mod);
-          if (secs.isFinite && secs >= 0) {
-            _renderPosition = Duration(milliseconds: (secs * 1000).round());
-          }
-        } catch (_) {}
+        _clockSamples += n;
 
         final outBytes = ByteData(n * 2 * 4);
         for (var i = 0; i < n * 2; i++) {
@@ -406,9 +409,7 @@ class _Session {
         }
 
         final snap = ModuleChannelScopes(
-          waves: [
-            for (final w in waves) Float32List.fromList(w),
-          ],
+          waves: [for (final w in waves) Float32List.fromList(w)],
           muted: List<bool>.from(_muted),
           vu: List<double>.from(smoothVu),
         );

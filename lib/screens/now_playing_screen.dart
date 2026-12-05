@@ -10,6 +10,7 @@ import '../widgets/app_page_route.dart';
 import '../widgets/cover_placeholder.dart';
 import '../widgets/meta_placeholder.dart';
 import '../widgets/odometer_marquee.dart';
+import '../widgets/odometer_text.dart';
 import '../widgets/oscilloscope_view.dart';
 import 'queue_screen.dart';
 
@@ -43,9 +44,8 @@ class NowPlayingScreen extends StatelessWidget {
               children: [
                 Text(
                   s.playerView,
-                  style: Theme.of(ctx).textTheme.titleMedium?.copyWith(
-                        fontWeight: FontWeight.w700,
-                      ),
+                  style: Theme.of(ctx).textTheme.titleMedium
+                      ?.copyWith(fontWeight: FontWeight.w700),
                 ),
                 const SizedBox(height: 8),
                 _ViewOption(
@@ -93,16 +93,16 @@ class NowPlayingScreen extends StatelessWidget {
     final artist = player.isCurrentModule
         ? player.displayArtist
         : (hasArtist
-            ? player.displayArtist
-            : (settling ? '' : s.unknownArtist));
+              ? player.displayArtist
+              : (settling ? '' : s.unknownArtist));
     final album = player.displayAlbum;
     final showArtistPlaceholder =
         !player.isCurrentModule && !hasArtist && settling;
     final showAlbumPlaceholder =
         !player.isCurrentModule && album.isEmpty && settling;
-    final hasCover =
-        player.coverBytes != null && player.coverBytes!.isNotEmpty;
-    final showScope = player.coverVisualMode == CoverVisualMode.oscilloscope &&
+    final hasCover = player.coverBytes != null && player.coverBytes!.isNotEmpty;
+    final showScope =
+        player.coverVisualMode == CoverVisualMode.oscilloscope &&
         player.pcmStream != null;
 
     return GestureDetector(
@@ -138,9 +138,8 @@ class NowPlayingScreen extends StatelessWidget {
           actions: [
             IconButton(
               onPressed: () {
-                Navigator.of(context).push(
-                  appPageRoute(builder: (_) => const QueueScreen()),
-                );
+                Navigator.of(context)
+                    .push(appPageRoute(builder: (_) => const QueueScreen()));
               },
               icon: const Icon(Icons.queue_music_rounded),
             ),
@@ -179,7 +178,8 @@ class NowPlayingScreen extends StatelessWidget {
                                 borderRadius: 28,
                                 fallbackColor: AppTheme.missingCover,
                                 // Never flash the format pill over blur while loading.
-                                formatBadge: (!player.isCurrentModule &&
+                                formatBadge:
+                                    (!player.isCurrentModule &&
                                         !hasCover &&
                                         player.previousCoverBytes == null)
                                     ? player.formatBadge
@@ -191,73 +191,47 @@ class NowPlayingScreen extends StatelessWidget {
                   },
                 ),
                 const SizedBox(height: 28),
-                AnimatedSwitcher(
-                  duration: const Duration(milliseconds: 260),
-                  switchInCurve: Curves.easeOutCubic,
-                  switchOutCurve: Curves.easeInCubic,
-                  layoutBuilder: (currentChild, previousChildren) {
-                    return currentChild ?? const SizedBox.shrink();
-                  },
-                  transitionBuilder: (child, animation) {
-                    return FadeTransition(opacity: animation, child: child);
-                  },
-                  child: Column(
-                    key: ValueKey('meta-$trackKey'),
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      if (settling && player.displayTitle.isEmpty)
-                        const MetaPlaceholder(
-                          widthFactor: 0.62,
-                          height: 22,
-                        )
+                Column(
+                  key: ValueKey('meta-$trackKey'),
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (settling && player.displayTitle.isEmpty)
+                      const MetaPlaceholder(widthFactor: 0.62, height: 22)
+                    else
+                      OdometerText(
+                        text: title,
+                        textAlign: TextAlign.start,
+                        maxLines: 2,
+                        style: Theme.of(context).textTheme.headlineSmall
+                            ?.copyWith(fontWeight: FontWeight.w800),
+                      ),
+                    const SizedBox(height: 8),
+                    if (showArtistPlaceholder)
+                      const MetaPlaceholder(widthFactor: 0.42, height: 18)
+                    else if (artist.isNotEmpty)
+                      OdometerText(
+                        text: artist,
+                        textAlign: TextAlign.start,
+                        maxLines: 1,
+                        style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                              color: scheme.onSurfaceVariant,
+                              fontWeight: FontWeight.w600,
+                            ),
+                      ),
+                    if (!player.isCurrentModule &&
+                        (album.isNotEmpty || showAlbumPlaceholder)) ...[
+                      const SizedBox(height: 4),
+                      if (showAlbumPlaceholder)
+                        const MetaPlaceholder(widthFactor: 0.32, height: 14)
                       else
                         OdometerMarquee(
-                          text: title,
-                          style: Theme.of(context)
-                              .textTheme
-                              .headlineSmall
-                              ?.copyWith(fontWeight: FontWeight.w800),
+                          text: album,
+                          height: 20,
+                          style: Theme.of(context).textTheme.bodyMedium
+                              ?.copyWith(color: scheme.onSurfaceVariant),
                         ),
-                      const SizedBox(height: 8),
-                      if (showArtistPlaceholder)
-                        const MetaPlaceholder(
-                          widthFactor: 0.42,
-                          height: 18,
-                        )
-                      else
-                        OdometerMarquee(
-                          text: artist,
-                          height: 24,
-                          style: Theme.of(context)
-                              .textTheme
-                              .titleMedium
-                              ?.copyWith(
-                                color: scheme.onSurfaceVariant,
-                                fontWeight: FontWeight.w600,
-                              ),
-                        ),
-                      if (!player.isCurrentModule &&
-                          (album.isNotEmpty || showAlbumPlaceholder)) ...[
-                        const SizedBox(height: 4),
-                        if (showAlbumPlaceholder)
-                          const MetaPlaceholder(
-                            widthFactor: 0.32,
-                            height: 14,
-                          )
-                        else
-                          OdometerMarquee(
-                            text: album,
-                            height: 20,
-                            style: Theme.of(context)
-                                .textTheme
-                                .bodyMedium
-                                ?.copyWith(
-                                  color: scheme.onSurfaceVariant,
-                                ),
-                          ),
-                      ],
                     ],
-                  ),
+                  ],
                 ),
                 const SizedBox(height: 16),
                 _SeekBar(player: player, format: _format),
@@ -335,11 +309,14 @@ class NowPlayingScreen extends StatelessWidget {
                     Expanded(
                       child: Text(
                         player.displayDetails.isEmpty
-                            ? player.formatBadge.replaceFirst('.', '').toUpperCase()
+                            ? player.formatBadge
+                                  .replaceFirst('.', '')
+                                  .toUpperCase()
                             : player.displayDetails,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                        style: Theme.of(context).textTheme.labelMedium
+                            ?.copyWith(
                               color: AppTheme.playerPrimarySoft,
                               letterSpacing: 0.2,
                             ),
@@ -413,11 +390,7 @@ class _SeekBarState extends State<_SeekBar> {
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            Text(
-              widget.format(
-                Duration(milliseconds: value.round()),
-              ),
-            ),
+            Text(widget.format(Duration(milliseconds: value.round()))),
             Text(widget.format(player.duration)),
           ],
         ),

@@ -35,12 +35,12 @@ class PlayerController extends ChangeNotifier {
     QueuePrefetchService? prefetch,
     CoverArtService? covers,
     PlaybackSessionStore? sessions,
-  })  : _servers = servers ?? ServerRepository(),
-        _history = history ?? HistoryRepository(),
-        _proxy = proxy ?? FtpRangeProxy(),
-        _prefetch = prefetch ?? QueuePrefetchService(),
-        _covers = covers ?? CoverArtService.instance,
-        _sessions = sessions ?? PlaybackSessionStore() {
+  }) : _servers = servers ?? ServerRepository(),
+       _history = history ?? HistoryRepository(),
+       _proxy = proxy ?? FtpRangeProxy(),
+       _prefetch = prefetch ?? QueuePrefetchService(),
+       _covers = covers ?? CoverArtService.instance,
+       _sessions = sessions ?? PlaybackSessionStore() {
     _uriBuilder = MediaUriBuilder(_proxy);
   }
 
@@ -70,6 +70,8 @@ class PlayerController extends ChangeNotifier {
   Duration duration = Duration.zero;
   Uint8List? coverBytes;
   Uint8List? previousCoverBytes;
+  /// Survives clears so track changes can always blur the last real art.
+  Uint8List? _lastGoodCover;
   String? errorMessage;
   Map<String, String> metadata = {};
   String? fileFormat;
@@ -80,7 +82,6 @@ class PlayerController extends ChangeNotifier {
   double? _stableBitrate;
   Timer? _bitrateSettle;
   CoverVisualMode coverVisualMode = CoverVisualMode.artwork;
-  int _navToken = 0;
   ModuleLiveSession? _liveModule;
   OpenmptEngine? _openmpt;
   bool _advancingLive = false;
@@ -88,6 +89,7 @@ class PlayerController extends ChangeNotifier {
   Duration? _moduleDuration;
   int moduleChannelCount = 2;
   VoidCallback? _moduleSettingsListener;
+
   /// Coalesce rapid next/prev (SMB) onto the latest index.
   int? _pendingSkipIndex;
   bool _skipFlight = false;
@@ -129,7 +131,6 @@ class PlayerController extends ChangeNotifier {
   }
 
   Future<void> stopAndClearQueue() async {
-    _navToken++;
     _playGeneration++;
     _commitHistory();
     await _stopLiveModule();
@@ -286,20 +287,24 @@ class PlayerController extends ChangeNotifier {
         }
       }),
       _player!.stream.duration.listen((value) {
-        if (_liveModule != null || _openmpt != null) {
-          final probed = _moduleDuration ?? _openmpt?.duration;
+        if (_openmpt != null) {
+          // Never use growing PCM "duration so far" for modules.
+          final fixed = _moduleDuration ?? _openmpt?.duration;
+          if (fixed != null && fixed > Duration.zero) {
+            duration = fixed;
+          }
+        } else if (_liveModule != null) {
+          final probed = _moduleDuration;
           if (probed != null && probed > Duration.zero) {
             duration = probed;
           } else if (value > duration) {
-            final offset =
-                _openmpt?.seekOffset ?? _liveModule?.seekOffset ?? Duration.zero;
-            duration = offset + value;
+            duration = _liveModule!.seekOffset + value;
           }
-        } else {
+        } else if (value > Duration.zero) {
           duration = value;
-        }
-        if (switchingTrack && duration > Duration.zero && !buffering) {
-          switchingTrack = false;
+          if (switchingTrack && !buffering) {
+            switchingTrack = false;
+          }
         }
         notifyListeners();
       }),
@@ -402,32 +407,30 @@ class PlayerController extends ChangeNotifier {
   }
 
   void _beginCoverTransition({TrackItem? forTrack, TrackItem? fromTrack}) {
-    final nextIsModule =
-        forTrack != null && needsWavTranscode(forTrack.path);
+    final nextIsModule = forTrack != null && needsWavTranscode(forTrack.path);
     if (nextIsModule) {
-      // Modules: no blurred previous cover — solid fallback + format pill.
       previousCoverBytes = null;
       coverBytes = null;
       return;
     }
-    // Always blur the outgoing cover so a same-folder advance still feels like
-    // a track change (instead of looking stuck on the previous song).
-    if (coverBytes != null && coverBytes!.isNotEmpty) {
-      previousCoverBytes = coverBytes;
+    final outgoing = (coverBytes != null && coverBytes!.isNotEmpty)
+        ? coverBytes
+        : _lastGoodCover;
+    if (outgoing != null && outgoing.isNotEmpty) {
+      previousCoverBytes = outgoing;
     }
     coverBytes = null;
   }
 
   void _setCover(Uint8List bytes) {
     if (isCurrentModule) return;
+    _lastGoodCover = bytes;
     coverBytes = bytes;
     notifyListeners();
     unawaited(_pushMediaSession());
-    // Keep previous art under the new cover briefly so the blur→clear
-    // transition is visible (same-folder advances used to look stuck).
     final keep = previousCoverBytes;
     if (keep == null || keep.isEmpty) return;
-    Timer(const Duration(milliseconds: 520), () {
+    Timer(const Duration(milliseconds: 480), () {
       if (identical(previousCoverBytes, keep) ||
           (previousCoverBytes != null &&
               previousCoverBytes!.length == keep.length)) {
@@ -453,14 +456,17 @@ class PlayerController extends ChangeNotifier {
               force: true,
             )
           : await _covers.coverForTrack(track);
-      if (bytes == null || bytes.isEmpty) {
-        if (current?.path == track.path || lastPlayed?.path == track.path) {
-          previousCoverBytes = null;
-          notifyListeners();
-        }
+      if (current?.path != track.path && lastPlayed?.path != track.path) {
         return;
       }
-      if (current?.path != track.path && lastPlayed?.path != track.path) {
+      if (bytes == null || bytes.isEmpty) {
+        // Keep blur until we know there is no art — never flash the pill early.
+        Timer(const Duration(milliseconds: 600), () {
+          if (current?.path != track.path) return;
+          if (coverBytes != null) return;
+          previousCoverBytes = null;
+          notifyListeners();
+        });
         return;
       }
       _setCover(bytes);
@@ -539,7 +545,10 @@ class PlayerController extends ChangeNotifier {
         if (_skipSuperseded(startIndex, gen)) return;
         await _player!.open(currentMedia, play: play);
         if (_skipSuperseded(startIndex, gen)) return;
-        unawaited(_ensurePlaylistAhead(gen));
+        final reported = _player!.state.playback.duration;
+        if (reported > Duration.zero) {
+          duration = reported;
+        }
       }
 
       if (_skipSuperseded(startIndex, gen)) return;
@@ -576,8 +585,8 @@ class PlayerController extends ChangeNotifier {
     final dur = duration > Duration.zero
         ? duration
         : (_moduleDuration != null && _moduleDuration! > Duration.zero
-            ? _moduleDuration
-            : null);
+              ? _moduleDuration
+              : null);
     final art = coverBytes;
     try {
       await p.setMediaSession(
@@ -591,6 +600,14 @@ class PlayerController extends ChangeNotifier {
                   CoverArt(bytes: art, mimeType: 'image/jpeg'),
                 )
               : MediaSessionArtwork.embedded,
+          actions: const {
+            MediaAction.play,
+            MediaAction.pause,
+            MediaAction.playPause,
+            MediaAction.next,
+            MediaAction.previous,
+            MediaAction.seek,
+          },
           autoApplyPlaylistNavigation: false,
         ),
       );
@@ -619,7 +636,9 @@ class PlayerController extends ChangeNotifier {
       duration = probe.duration;
     }
 
-    final qi = queue.indexWhere((t) => t.id == track.id || t.path == track.path);
+    final qi = queue.indexWhere(
+      (t) => t.id == track.id || t.path == track.path,
+    );
     final resolved = qi >= 0 ? queue[qi] : track;
     final title = resolved.title.trim().isNotEmpty
         ? resolved.title.trim()
@@ -860,8 +879,7 @@ class PlayerController extends ChangeNotifier {
     var resolved = track;
 
     // Modules/chip play via ModuleLiveEngine (PCM), not this path.
-    if (track.protocol == ServerProtocol.local ||
-        isContentUri(track.path)) {
+    if (track.protocol == ServerProtocol.local || isContentUri(track.path)) {
       final local = await _prefetch.ensureLocal(track);
       uri = Uri.file(local.path);
     } else {
@@ -982,19 +1000,6 @@ class PlayerController extends ChangeNotifier {
     await _player?.seek(value);
   }
 
-  bool _needsHardSkip(int from, int to) {
-    if (from < 0 || to < 0 || from >= queue.length || to >= queue.length) {
-      return true;
-    }
-    if (needsWavTranscode(queue[from].path) ||
-        needsWavTranscode(queue[to].path)) {
-      return true;
-    }
-    // SMB/FTP: mpv playlist next often stalls; hard open + skip coalesce.
-    final proto = queue[to].protocol;
-    return proto == ServerProtocol.smb || proto == ServerProtocol.ftp;
-  }
-
   bool _skipSuperseded(int startIndex, int gen) {
     if (gen != _playGeneration) return true;
     final pending = _pendingSkipIndex;
@@ -1010,7 +1015,6 @@ class PlayerController extends ChangeNotifier {
     notifyListeners();
     if (_skipFlight) return;
     _skipFlight = true;
-    _navToken++;
     try {
       while (_pendingSkipIndex != null) {
         final go = _pendingSkipIndex!;
@@ -1032,22 +1036,9 @@ class PlayerController extends ChangeNotifier {
       notifyListeners();
       return;
     }
-    if (_needsHardSkip(index, target)) {
-      await _skipTo(target);
-      return;
-    }
-    final token = ++_navToken;
-    _commitHistory();
-    switchingTrack = true;
-    notifyListeners();
-    final moved = await _player?.next(force: true) ?? false;
-    if (token != _navToken) return;
-    if (!moved) {
-      await _skipTo(target);
-    } else {
-      unawaited(_ensurePlaylistAhead(_playGeneration));
-      unawaited(_prefetchAround());
-    }
+    // Always app-owned skip: keeps mpv playlist at 1 item so iOS Now Playing
+    // enables Previous (multi-item + index 0 greys it out).
+    await _skipTo(target);
   }
 
   Future<void> previous() async {
@@ -1062,19 +1053,7 @@ class PlayerController extends ChangeNotifier {
       notifyListeners();
       return;
     }
-    if (_needsHardSkip(index, target)) {
-      await _skipTo(target);
-      return;
-    }
-    final token = ++_navToken;
-    _commitHistory();
-    switchingTrack = true;
-    notifyListeners();
-    final moved = await _player?.previous(force: true) ?? false;
-    if (token != _navToken) return;
-    if (!moved) {
-      await _skipTo(target);
-    }
+    await _skipTo(target);
   }
 
   Future<void> playHistoryEvent(PlaybackEvent event) async {
@@ -1123,7 +1102,6 @@ class PlayerController extends ChangeNotifier {
 
   Future<void> jumpTo(int newIndex) async {
     if (newIndex < 0 || newIndex >= queue.length) return;
-    _navToken++;
     await playTracks(queue, startIndex: newIndex);
   }
 
@@ -1207,7 +1185,7 @@ class PlayerController extends ChangeNotifier {
   String get displayTitle {
     final track = current ?? lastPlayed;
     if (track == null) return '';
-    // Prefer queue title (modules get internal song name after probe).
+    // Prefer embedded/queue title; fall back to filename.
     if (track.title.trim().isNotEmpty) return track.title.trim();
     final meta = _meta('title');
     final fileName = fileNameOf(track.path);
