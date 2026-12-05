@@ -19,6 +19,7 @@ import 'module_live_engine.dart';
 import 'module_probe.dart';
 import 'module_settings.dart';
 import 'module_transcoder.dart';
+import 'openmpt/openmpt_bindings.dart';
 import 'openmpt/openmpt_player.dart';
 import 'queue_prefetch_service.dart';
 
@@ -573,10 +574,11 @@ class PlayerController extends ChangeNotifier {
           songLoop: loop == Loop.file,
         );
         if (eng == null) {
+          final detail = OpenmptBindings.loadError?.trim();
           throw StateError(
-            'OpenMPT nativo no disponible '
-            '(¿falta libopenmpt en el IPA?). '
-            'Los módulos requieren el motor tracker, no PCM FFmpeg.',
+            'OpenMPT nativo no disponible'
+            '${detail == null || detail.isEmpty ? '' : ': $detail'}. '
+            'Reinstala el IPA de la Action más reciente.',
           );
         }
         _openmpt = eng;

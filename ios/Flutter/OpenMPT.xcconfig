@@ -1,4 +1,5 @@
-// Links a full libopenmpt into the app so Dart FFI (DynamicLibrary.process)
-// can call openmpt_* for true tracker playback (scopes/mute/interp/restart).
-// Built by ios/OpenMPT/build_libopenmpt.sh (CI) before flutter build ios.
+// Links a full libopenmpt into the app and exposes nazrin_openmpt_* wrappers
+// (ios/Runner/OpenMPTBridge.c) for Dart FFI via DynamicLibrary.process().
+// Built by ios/OpenMPT/build_libopenmpt.sh before flutter build ios.
+HEADER_SEARCH_PATHS=$(inherited) "$(PROJECT_DIR)/OpenMPT/lib/include"
 OTHER_LDFLAGS=$(inherited) -force_load "$(PROJECT_DIR)/OpenMPT/lib/libopenmpt.a" -lc++ -lz

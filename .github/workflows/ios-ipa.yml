@@ -48,6 +48,10 @@ jobs:
       - name: Build iOS without codesign
         run: |
           flutter build ios --release --no-codesign
+          BIN="build/ios/iphoneos/Runner.app/Runner"
+          echo "==> Verifying OpenMPT symbols in Runner…"
+          nm -gU "$BIN" | grep -E 'nazrin_openmpt_module_create_from_memory2|openmpt_module_create_from_memory2' \
+            || (echo "ERROR: OpenMPT symbols missing from Runner binary" >&2; nm -gU "$BIN" | head -n 40; exit 1)
           cd build/ios/iphoneos
           mkdir -p Payload
           cp -r Runner.app Payload/

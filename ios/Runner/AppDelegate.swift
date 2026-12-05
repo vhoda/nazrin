@@ -10,7 +10,7 @@ func nazrinOpenmptAnchor()
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
-    // Keep libopenmpt symbols linked into the process for Dart FFI.
+    // Keep OpenMPTBridge.o + libopenmpt linked for Dart FFI.
     nazrinOpenmptAnchor()
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
