@@ -15,8 +15,6 @@ class CoverArtView extends StatelessWidget {
     this.fallbackColor = AppTheme.missingCover,
     this.formatBadge,
     this.allowPreviousBlur = true,
-    @Deprecated('Spinner removed — blur alone signals loading') bool loading =
-        false,
   });
 
   final List<int>? bytes;
@@ -41,9 +39,10 @@ class CoverArtView extends StatelessWidget {
         (formatBadge != null && formatBadge!.trim().isNotEmpty);
     final badge = _normalizeBadge(formatBadge);
     final showBlur = previous != null;
+    final waiting = showBlur && current == null;
     final noteSize = (size * 0.28).clamp(18.0, 96.0);
     final pad = (size * 0.06).clamp(6.0, 16.0);
-    final blurSigma = size > 120 ? 14.0 : 8.0;
+    final blurSigma = size > 120 ? 16.0 : 9.0;
     final cacheW = size > 120 ? 512 : 128;
 
     return RepaintBoundary(
@@ -61,33 +60,60 @@ class CoverArtView extends StatelessWidget {
               const ColoredBox(color: AppTheme.missingCover),
               if (fallbackColor != AppTheme.missingCover)
                 ColoredBox(color: fallbackColor),
+              // Blurred previous: full while waiting, fades out as new art arrives.
               if (showBlur)
-                ImageFiltered(
-                  imageFilter: ImageFilter.blur(
-                    sigmaX: blurSigma,
-                    sigmaY: blurSigma,
-                    tileMode: TileMode.decal,
-                  ),
-                  child: Image.memory(
-                    previous,
-                    fit: BoxFit.cover,
-                    width: size,
-                    height: size,
-                    gaplessPlayback: true,
-                    filterQuality: FilterQuality.low,
-                    cacheWidth: size > 120 ? 256 : 96,
+                AnimatedOpacity(
+                  opacity: waiting ? 1 : 0,
+                  duration: const Duration(milliseconds: 520),
+                  curve: Curves.easeInOutCubic,
+                  child: Stack(
+                    fit: StackFit.expand,
+                    children: [
+                      ImageFiltered(
+                        imageFilter: ImageFilter.blur(
+                          sigmaX: blurSigma,
+                          sigmaY: blurSigma,
+                          tileMode: TileMode.decal,
+                        ),
+                        child: Image.memory(
+                          previous,
+                          fit: BoxFit.cover,
+                          width: size,
+                          height: size,
+                          gaplessPlayback: true,
+                          filterQuality: FilterQuality.low,
+                          cacheWidth: size > 120 ? 256 : 96,
+                        ),
+                      ),
+                      ColoredBox(color: Colors.black.withValues(alpha: 0.28)),
+                    ],
                   ),
                 ),
-              if (showBlur)
-                ColoredBox(color: Colors.black.withValues(alpha: 0.28)),
-              AnimatedOpacity(
-                opacity: current != null ? 1 : 0,
-                duration: const Duration(milliseconds: 480),
-                curve: Curves.easeOutCubic,
+              // New cover fades / scales in over the blur.
+              AnimatedSwitcher(
+                duration: const Duration(milliseconds: 520),
+                switchInCurve: Curves.easeOutCubic,
+                switchOutCurve: Curves.easeInCubic,
+                transitionBuilder: (child, animation) {
+                  final curved = CurvedAnimation(
+                    parent: animation,
+                    curve: Curves.easeOutCubic,
+                    reverseCurve: Curves.easeInCubic,
+                  );
+                  return FadeTransition(
+                    opacity: curved,
+                    child: ScaleTransition(
+                      scale: Tween<double>(begin: 1.03, end: 1).animate(curved),
+                      child: child,
+                    ),
+                  );
+                },
                 child: current != null
                     ? Image.memory(
                         current,
-                        key: ValueKey<int>(current.hashCode),
+                        key: ValueKey<int>(
+                          Object.hash(current.length, current.hashCode),
+                        ),
                         fit: BoxFit.cover,
                         width: size,
                         height: size,
@@ -95,7 +121,9 @@ class CoverArtView extends StatelessWidget {
                         filterQuality: FilterQuality.medium,
                         cacheWidth: cacheW,
                       )
-                    : const SizedBox.shrink(),
+                    : SizedBox.expand(
+                        key: ValueKey(waiting ? 'blur-wait' : 'empty'),
+                      ),
               ),
               if (!showBlur && current == null)
                 Center(

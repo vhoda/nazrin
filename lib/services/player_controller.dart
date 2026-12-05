@@ -260,8 +260,9 @@ class PlayerController extends ChangeNotifier {
     await _player!.setMediaSession(
       const MediaSession(autoApplyPlaylistNavigation: false),
     );
-    await _player!.setPrefetchPlaylist(false);
-    // ~2–3 s ahead for current stream; next tracks warmed separately.
+    // Prefetch next playlist entry in mpv — critical for lock-screen advance
+    // (keeps audio alive so iOS does not suspend between tracks).
+    await _player!.setPrefetchPlaylist(true);
     await _player!.setCache(
       const CacheSettings(
         mode: Cache.yes,
@@ -365,8 +366,17 @@ class PlayerController extends ChangeNotifier {
           unawaited(_onLiveModuleCompleted());
           return;
         }
-        // Normal files: single-item playlist — advance our queue ourselves
-        // so cover / title / artist refresh (mpv alone left the UI stuck).
+        // Fires only after the *last* mpv playlist entry. With next queued,
+        // lock-screen advance is handled by playlist change; this covers
+        // the final track / single-item fallback.
+        unawaited(_onNormalTrackCompleted());
+      }),
+      _player!.stream.eofReached.listen((eof) {
+        if (!eof || _advancingTrack) return;
+        if (_openmpt != null || _liveModule != null) return;
+        // Backup when completed is missed in background (locked phone).
+        final items = _player?.state.playback.playlist.items ?? const [];
+        if (items.length > 1) return;
         unawaited(_onNormalTrackCompleted());
       }),
       _player!.stream.loop.listen((value) {
@@ -499,7 +509,8 @@ class PlayerController extends ChangeNotifier {
   void _finishCoverTransition() {
     if (previousCoverBytes == null) return;
     final keep = previousCoverBytes;
-    Timer(const Duration(milliseconds: 520), () {
+    // Wait for blur fade-out + new cover fade-in (~520ms).
+    Timer(const Duration(milliseconds: 640), () {
       if (switchingTrack || buffering) return;
       if (!identical(previousCoverBytes, keep) &&
           previousCoverBytes?.length != keep?.length) {
@@ -620,6 +631,8 @@ class PlayerController extends ChangeNotifier {
         if (reported > Duration.zero) {
           duration = reported;
         }
+        // Queue next in mpv so playback continues with the screen locked.
+        unawaited(_enqueueMpvAhead(gen));
       }
 
       if (_skipSuperseded(startIndex, gen)) return;
@@ -916,11 +929,49 @@ class PlayerController extends ChangeNotifier {
       audioBitrate = null;
       sampleRate = null;
       position = Duration.zero;
+      // Keep mpv fed while locked — append more ahead of the new current.
+      unawaited(_enqueueMpvAhead(_playGeneration));
       unawaited(_prefetchAround());
       unawaited(_loadFolderCover(queue[index]));
       notifyListeners();
       unawaited(_pushMediaSession());
+      Timer(const Duration(milliseconds: 350), () {
+        if (index != newIndex) return;
+        switchingTrack = false;
+        buffering = false;
+        notifyListeners();
+        _finishCoverTransition();
+        unawaited(_pushMediaSession());
+      });
     }
+  }
+
+  /// Append upcoming non-module tracks to the mpv playlist (lock-screen safe).
+  Future<void> _enqueueMpvAhead(int gen) async {
+    if (_player == null || queue.isEmpty || index < 0) return;
+    if (isLiveModule) return;
+    if (needsWavTranscode(queue[index].path)) return;
+    if (loop == Loop.file) return;
+    try {
+      final loaded = <String>{};
+      for (final media in _player!.state.playback.playlist.items) {
+        final path = media.extras?['path']?.toString();
+        if (path != null && path.isNotEmpty) loaded.add(path);
+      }
+      for (var step = 1; step <= 2; step++) {
+        if (gen != _playGeneration) return;
+        final nextIdx = index + step;
+        if (nextIdx >= queue.length) break;
+        final track = queue[nextIdx];
+        if (needsWavTranscode(track.path)) break;
+        if (loaded.contains(track.path)) continue;
+        unawaited(_warmHttpsStream(track));
+        final media = await _mediaFor(track);
+        if (gen != _playGeneration) return;
+        await _player!.add(media);
+        loaded.add(track.path);
+      }
+    } catch (_) {}
   }
 
   void _applyModuleTags(TrackItem track, ModuleTags tags) {
