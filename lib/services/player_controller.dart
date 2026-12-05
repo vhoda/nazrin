@@ -204,6 +204,12 @@ class PlayerController extends ChangeNotifier {
     }
   }
 
+  /// Tracker module currently selected (OpenMPT path), even while loading.
+  bool get _isOpenmptTrack {
+    final path = current?.path;
+    return path != null && isModuleFile(path) && !isChipFile(path);
+  }
+
   void _startOpenmptUiTick() {
     _openmptUiTick?.cancel();
     // ~5 Hz scrubber from OpenMPT sample clock (not mpv, not get_position).
@@ -213,7 +219,9 @@ class PlayerController extends ChangeNotifier {
       var dirty = false;
       // Seed duration once from OpenMPT estimate; grow if song outruns it.
       if (eng.duration > Duration.zero &&
-          (_moduleDuration == null || _moduleDuration == Duration.zero)) {
+          (_moduleDuration == null ||
+              _moduleDuration == Duration.zero ||
+              eng.duration > _moduleDuration!)) {
         duration = eng.duration;
         _moduleDuration = eng.duration;
         dirty = true;
@@ -223,12 +231,13 @@ class PlayerController extends ChangeNotifier {
         position = next;
         dirty = true;
       }
-      if (duration > Duration.zero && next > duration) {
-        duration = next;
-        _moduleDuration = next;
+      // Estimates are often short — never leave the thumb stuck at 100%.
+      if (next > duration) {
+        duration = next + const Duration(milliseconds: 500);
+        _moduleDuration = duration;
         dirty = true;
       } else if (duration <= Duration.zero && next > Duration.zero) {
-        duration = next + const Duration(seconds: 1);
+        duration = next + const Duration(seconds: 2);
         dirty = true;
       }
       if (!dirty) return;
@@ -311,7 +320,7 @@ class PlayerController extends ChangeNotifier {
         final live = _liveModule;
         final openmpt = _openmpt;
         Duration next;
-        if (openmpt != null) {
+        if (openmpt != null || _isOpenmptTrack) {
           // OpenMPT clock is driven by _openmptUiTick — skip mpv spam.
           return;
         } else if (live != null) {
@@ -344,13 +353,16 @@ class PlayerController extends ChangeNotifier {
             unawaited(next());
           case MediaSessionCommandPrevious():
             unawaited(previous());
+          case MediaSessionCommandStop():
+            unawaited(stopAndClearQueue());
           default:
             break;
         }
       }),
       _player!.stream.duration.listen((value) {
-        if (_openmpt != null) {
-          // Ignore mpv PCM length entirely for OpenMPT.
+        // OpenMPT: ignore mpv PCM duration (arrives before _openmpt is set
+        // and is often a tiny buffer length → scrubber jumps to the end).
+        if (_openmpt != null || _isOpenmptTrack) {
           return;
         } else if (_liveModule != null) {
           final probed = _moduleDuration;
@@ -360,7 +372,10 @@ class PlayerController extends ChangeNotifier {
             duration = _liveModule!.seekOffset + value;
           }
         } else if (value > Duration.zero) {
-          duration = value;
+          // Prefer the longer report — early HTTPS/VBR lengths are often short.
+          if (duration <= Duration.zero || value > duration) {
+            duration = value;
+          }
           if (switchingTrack && !buffering) {
             switchingTrack = false;
           }
@@ -800,8 +815,14 @@ class PlayerController extends ChangeNotifier {
         if (eng.duration > Duration.zero) {
           _moduleDuration = eng.duration;
           duration = eng.duration;
+        } else {
+          // Avoid a 0-length max while the estimate settles — keeps thumb at 0.
+          duration = Duration.zero;
+          _moduleDuration = null;
         }
-        position = eng.position;
+        // Always start the UI clock at the seek target (normally 0), never
+        // whatever mpv reported during PCM bring-up.
+        position = cappedStart;
         if (gen != _playGeneration) {
           await _stopLiveModule();
           return;
@@ -842,6 +863,8 @@ class PlayerController extends ChangeNotifier {
     if (_advancingTrack || (_liveModule == null && _openmpt == null)) return;
     _advancingTrack = true;
     try {
+      // Natural end (foreground, lock screen, or background).
+      _commitHistory();
       if (loop == Loop.file) {
         final track = current;
         if (track == null) return;
@@ -862,6 +885,8 @@ class PlayerController extends ChangeNotifier {
     if (_advancingTrack) return;
     _advancingTrack = true;
     try {
+      // Last playlist entry / single-item fallback — always scrobble the end.
+      _commitHistory();
       if (loop == Loop.file) {
         final track = current;
         if (track == null) return;
@@ -936,7 +961,6 @@ class PlayerController extends ChangeNotifier {
       final fromTrack = current;
       index = newIndex;
       lastPlayed = queue[index];
-      _beginListenSession();
       switchingTrack = true;
       _beginCoverTransition(forTrack: queue[index], fromTrack: fromTrack);
       metadata = {};
@@ -946,6 +970,7 @@ class PlayerController extends ChangeNotifier {
       audioBitrate = null;
       sampleRate = null;
       position = Duration.zero;
+      _beginListenSession();
       // Keep mpv fed while locked — append more ahead of the new current.
       unawaited(_enqueueMpvAhead(_playGeneration));
       unawaited(_prefetchAround());
@@ -1560,7 +1585,28 @@ class PlayerController extends ChangeNotifier {
     _listenAccumulated = Duration.zero;
     _listenRunningSince = null;
     _listenStartedAt = DateTime.now();
-    // Wall clock starts only when playWhenReady && !buffering (real audio).
+    // Arm immediately when audio is already flowing (auto-advance / lock
+    // screen). Waiting only for playWhenReady misses background advances.
+    if (playing && !buffering) {
+      _listenRunningSince = _listenStartedAt;
+    }
+  }
+
+  /// Keep accumulating across lock-screen / background; flush wall time only.
+  void onAppBackgrounded() {
+    _listenFlushWallClock();
+    // Re-arm so time while audio keeps playing in background still counts
+    // when we next flush (DateTime delta), even if Dart timers throttle.
+    if (playing && !buffering && _listenStartedAt != null) {
+      _listenRunningSince = DateTime.now();
+    }
+    unawaited(persistSession());
+  }
+
+  void onAppResumed() {
+    if (playing && !buffering && _listenStartedAt != null) {
+      _listenRunningSince ??= DateTime.now();
+    }
   }
 
   void _listenFlushWallClock() {

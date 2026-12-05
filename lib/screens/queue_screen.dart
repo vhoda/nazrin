@@ -132,12 +132,8 @@ class _QueueTileState extends State<_QueueTile> {
       return;
     }
     try {
-      final bytes = await CoverArtService.instance.coverForFolder(
-        serverId: widget.track.serverId,
-        folderPath: parentRemotePath(widget.track.path),
-        share: widget.track.share,
-        force: false,
-      );
+      final bytes =
+          await CoverArtService.instance.coverForTrack(widget.track);
       if (!mounted) return;
       setState(() => _bytes = bytes);
     } catch (_) {}

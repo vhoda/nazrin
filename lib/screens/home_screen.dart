@@ -7,12 +7,13 @@ import 'package:provider/provider.dart';
 import '../l10n/app_strings.dart';
 import '../models/playback_event.dart';
 import '../models/server_config.dart';
+import '../models/track_item.dart';
 import '../services/audio_extensions.dart';
 import '../services/cover_art_service.dart';
+import '../services/local_folder_picker.dart';
 import '../services/player_controller.dart';
 import '../state/app_state.dart';
 import '../theme/app_theme.dart';
-import '../services/local_folder_picker.dart';
 import '../widgets/add_library_sheet.dart';
 import '../widgets/app_page_route.dart';
 import '../widgets/cover_placeholder.dart';
@@ -21,7 +22,7 @@ import '../widgets/large_title.dart';
 import '../widgets/top_toast.dart';
 import 'browser_screen.dart';
 import 'server_editor_screen.dart';
-import 'servers_screen.dart';
+import 'shell_screen.dart';
 
 class HomeScreen extends StatelessWidget {
   const HomeScreen({super.key});
@@ -40,16 +41,7 @@ class HomeScreen extends StatelessWidget {
             child: Center(child: CircularProgressIndicator()),
           )
         else ...[
-          SliverToBoxAdapter(
-            child: _SectionHeader(
-              title: s.libraries,
-              onTrailing: () {
-                Navigator.of(context).push(
-                  appPageRoute(builder: (_) => const ServersScreen()),
-                );
-              },
-            ),
-          ),
+          ContenedorLibrariesHeader(s: s),
           ContenedorServers(s: s, scheme: scheme, state: state),
           SliverToBoxAdapter(child: _SectionHeader(title: s.continueListening)),
           SliverToBoxAdapter(
@@ -125,6 +117,19 @@ class HomeScreen extends StatelessWidget {
         .push(appPageRoute(builder: (_) => BrowserScreen(server: server)));
   }
 
+  /// Prefer the Library bottom-tab stack instead of nesting Browser under Home.
+  static Future<void> _openLibrary(
+    BuildContext context,
+    ServerConfig server,
+  ) async {
+    final shell = ShellController.maybeOf(context);
+    if (shell != null) {
+      await shell.openLibraryServer(server);
+      return;
+    }
+    await _openBrowser(context, server);
+  }
+
   static Future<void> playEvent(
     BuildContext context,
     PlaybackEvent event,
@@ -191,9 +196,27 @@ class ContenedorServers extends StatelessWidget {
                     color: scheme.onPrimaryContainer,
                   ),
                 ),
-                onTap: () => HomeScreen._openBrowser(context, server),
+                onTap: () => HomeScreen._openLibrary(context, server),
               ),
         ],
+      ),
+    );
+  }
+}
+
+class ContenedorLibrariesHeader extends StatelessWidget {
+  const ContenedorLibrariesHeader({super.key, required this.s});
+
+  final AppStrings s;
+
+  @override
+  Widget build(BuildContext context) {
+    return SliverToBoxAdapter(
+      child: _SectionHeader(
+        title: s.libraries,
+        onTrailing: () {
+          ShellController.maybeOf(context)?.goToTab(1);
+        },
       ),
     );
   }
@@ -286,10 +309,7 @@ class ContenedorRecientes extends StatelessWidget {
                         title: event.title,
                         subtitle:
                             '${event.artist ?? s.unknownArtist} · ${_formatDuration(event.listenedMs)}',
-                        leading: const Icon(
-                          Icons.graphic_eq_rounded,
-                          color: AppTheme.nowPlayingAmber,
-                        ),
+                        leading: _HistoryCoverThumb(event: event),
                         trailing: Text(
                           DateFormat.MMMd(locale).format(event.playedAt),
                           style: Theme.of(context).textTheme.labelSmall,
@@ -341,6 +361,92 @@ class _SectionHeader extends StatelessWidget {
   }
 }
 
+Future<Uint8List?> _historyCoverBytes(
+  BuildContext context,
+  PlaybackEvent event,
+) async {
+  final state = context.read<AppState>();
+  final server = state.servers.cast<ServerConfig?>().firstWhere(
+        (s) => s?.id == event.serverId,
+        orElse: () => null,
+      );
+  final protocol = server?.protocol ?? ServerProtocol.local;
+  final track = TrackItem(
+    id: 'history-cover-${event.serverId}-${event.trackPath}',
+    serverId: event.serverId,
+    protocol: protocol,
+    title: event.title,
+    path: event.trackPath,
+    artist: event.artist,
+    album: event.album,
+    share: server?.share,
+  );
+  // HTTPS uses /cover per track; SMB/local/FTP use folder art.
+  return CoverArtService.instance.coverForTrack(track);
+}
+
+class _HistoryCoverThumb extends StatefulWidget {
+  const _HistoryCoverThumb({required this.event});
+
+  final PlaybackEvent event;
+
+  @override
+  State<_HistoryCoverThumb> createState() => _HistoryCoverThumbState();
+}
+
+class _HistoryCoverThumbState extends State<_HistoryCoverThumb> {
+  Uint8List? _bytes;
+  bool _loaded = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void didUpdateWidget(covariant _HistoryCoverThumb oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.event.trackPath != widget.event.trackPath ||
+        oldWidget.event.serverId != widget.event.serverId) {
+      _loaded = false;
+      _bytes = null;
+      _load();
+    }
+  }
+
+  Future<void> _load() async {
+    try {
+      final bytes = await _historyCoverBytes(context, widget.event);
+      if (!mounted) return;
+      setState(() {
+        _bytes = bytes;
+        _loaded = true;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() {
+        _bytes = null;
+        _loaded = true;
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isModule = needsWavTranscode(widget.event.trackPath);
+    return CoverArtView(
+      bytes: _bytes,
+      size: 44,
+      borderRadius: 10,
+      fallbackColor: AppTheme.missingCover,
+      formatBadge: (_loaded && _bytes == null) || isModule
+          ? '.${extensionOf(widget.event.trackPath)}'
+          : null,
+    );
+  }
+}
+
 class _ContinueCard extends StatefulWidget {
   const _ContinueCard({required this.event, required this.unknownArtist});
 
@@ -373,17 +479,8 @@ class _ContinueCardState extends State<_ContinueCard> {
   }
 
   Future<void> _load() async {
-    final state = context.read<AppState>();
-    final server = state.servers.cast<ServerConfig?>().firstWhere(
-      (s) => s?.id == widget.event.serverId,
-      orElse: () => null,
-    );
     try {
-      final bytes = await CoverArtService.instance.coverForFolder(
-        serverId: widget.event.serverId,
-        folderPath: parentRemotePath(widget.event.trackPath),
-        share: server?.share,
-      );
+      final bytes = await _historyCoverBytes(context, widget.event);
       if (!mounted) return;
       setState(() {
         _bytes = bytes;

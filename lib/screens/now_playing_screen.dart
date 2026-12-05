@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mpv_audio_kit/mpv_audio_kit.dart';
@@ -375,10 +377,13 @@ class _SeekBarState extends State<_SeekBar> {
     final player = context.read<PlayerController>();
     final position = context.select((PlayerController p) => p.position);
     final duration = context.select((PlayerController p) => p.duration);
-    final maxMs =
-        duration.inMilliseconds <= 0 ? 1.0 : duration.inMilliseconds.toDouble();
-    // Keep thumb + label on the same clock (modules: OpenMPT position/duration).
-    final posMs = position.inMilliseconds.clamp(0, maxMs.round());
+    // Module duration estimates are often short — keep max ≥ position so the
+    // thumb never sits at 100% while audio is still going.
+    final endMs = duration.inMilliseconds <= 0
+        ? math.max(position.inMilliseconds, 1)
+        : math.max(duration.inMilliseconds, position.inMilliseconds);
+    final maxMs = endMs < 1 ? 1.0 : endMs.toDouble();
+    final posMs = position.inMilliseconds.clamp(0, endMs);
     final value = (_dragMs ?? posMs.toDouble()).clamp(0.0, maxMs);
 
     return Column(
@@ -408,7 +413,11 @@ class _SeekBarState extends State<_SeekBar> {
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
             Text(widget.format(Duration(milliseconds: value.round()))),
-            Text(widget.format(duration)),
+            Text(
+              widget.format(
+                Duration(milliseconds: endMs),
+              ),
+            ),
           ],
         ),
       ],
