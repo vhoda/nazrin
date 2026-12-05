@@ -15,7 +15,8 @@ class CoverArtView extends StatelessWidget {
     this.fallbackColor = AppTheme.missingCover,
     this.formatBadge,
     this.allowPreviousBlur = true,
-    this.loading = false,
+    @Deprecated('Spinner removed — blur alone signals loading') bool loading =
+        false,
   });
 
   final List<int>? bytes;
@@ -25,9 +26,6 @@ class CoverArtView extends StatelessWidget {
   final Color fallbackColor;
   final String? formatBadge;
   final bool allowPreviousBlur;
-
-  /// Show spinner overlay while the next cover / track settles.
-  final bool loading;
 
   @override
   Widget build(BuildContext context) {
@@ -40,7 +38,6 @@ class CoverArtView extends StatelessWidget {
     final previous = allowPreviousBlur ? asBytes(previousBytes) : null;
     final showBadge = current == null &&
         previous == null &&
-        !loading &&
         (formatBadge != null && formatBadge!.trim().isNotEmpty);
     final badge = _normalizeBadge(formatBadge);
     final showBlur = previous != null;
@@ -48,7 +45,6 @@ class CoverArtView extends StatelessWidget {
     final pad = (size * 0.06).clamp(6.0, 16.0);
     final blurSigma = size > 120 ? 14.0 : 8.0;
     final cacheW = size > 120 ? 512 : 128;
-    final waiting = loading || (current == null && showBlur);
 
     return RepaintBoundary(
       child: Material(
@@ -65,7 +61,6 @@ class CoverArtView extends StatelessWidget {
               const ColoredBox(color: AppTheme.missingCover),
               if (fallbackColor != AppTheme.missingCover)
                 ColoredBox(color: fallbackColor),
-              // Blurred previous stays visible the whole time we're waiting.
               if (showBlur)
                 ImageFiltered(
                   imageFilter: ImageFilter.blur(
@@ -85,9 +80,8 @@ class CoverArtView extends StatelessWidget {
                 ),
               if (showBlur)
                 ColoredBox(color: Colors.black.withValues(alpha: 0.28)),
-              // New cover fades in over the blur.
               AnimatedOpacity(
-                opacity: current != null && !loading ? 1 : 0,
+                opacity: current != null ? 1 : 0,
                 duration: const Duration(milliseconds: 480),
                 curve: Curves.easeOutCubic,
                 child: current != null
@@ -109,17 +103,6 @@ class CoverArtView extends StatelessWidget {
                     Icons.music_note_rounded,
                     color: Colors.white38,
                     size: noteSize,
-                  ),
-                ),
-              if (waiting)
-                Center(
-                  child: SizedBox(
-                    width: size > 120 ? 36 : 22,
-                    height: size > 120 ? 36 : 22,
-                    child: CircularProgressIndicator(
-                      strokeWidth: size > 120 ? 3 : 2.2,
-                      color: AppTheme.playerPrimarySoft,
-                    ),
                   ),
                 ),
               if (showBadge && badge.isNotEmpty)

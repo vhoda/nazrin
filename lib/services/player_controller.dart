@@ -5,9 +5,11 @@ import 'dart:typed_data';
 import 'package:material_ui/material_ui.dart';
 import 'package:mpv_audio_kit/mpv_audio_kit.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:uuid/uuid.dart';
 
 import '../data/history_repository.dart';
 import '../data/playback_session_store.dart';
+import '../data/secure_credentials.dart';
 import '../data/server_repository.dart';
 import '../models/playback_event.dart';
 import '../models/server_config.dart';
@@ -52,7 +54,10 @@ class PlayerController extends ChangeNotifier {
   final QueuePrefetchService _prefetch;
   final CoverArtService _covers;
   final PlaybackSessionStore _sessions;
+  final SecureCredentials _credentials = SecureCredentials();
+  final Uuid _uuid = const Uuid();
   late final MediaUriBuilder _uriBuilder;
+  bool _deviceUpserted = false;
   Timer? _sessionPersist;
   Timer? _openmptUiTick;
 
@@ -256,11 +261,11 @@ class PlayerController extends ChangeNotifier {
       const MediaSession(autoApplyPlaylistNavigation: false),
     );
     await _player!.setPrefetchPlaylist(false);
-    // Low initial buffer for HTTPS Opus (TTFB); SMB still prefetches files.
+    // ~2–3 s ahead for current stream; next tracks warmed separately.
     await _player!.setCache(
       const CacheSettings(
         mode: Cache.yes,
-        secs: Duration(seconds: 4),
+        secs: Duration(seconds: 12),
         onDisk: false,
         pause: true,
         pauseWait: Duration(milliseconds: 500),
@@ -269,9 +274,9 @@ class PlayerController extends ChangeNotifier {
     );
     await _player!.setDemuxer(
       const DemuxerSettings(
-        maxBytes: 4 * 1024 * 1024,
-        maxBackBytes: 1 * 1024 * 1024,
-        readahead: Duration(seconds: 1),
+        maxBytes: 12 * 1024 * 1024,
+        maxBackBytes: 2 * 1024 * 1024,
+        readahead: Duration(seconds: 3),
       ),
     );
 
@@ -1003,7 +1008,10 @@ class PlayerController extends ChangeNotifier {
     if (i < 0 || i >= queue.length) return;
     final cur = queue[i];
     if (cur.protocol == ServerProtocol.https) {
-      for (var step = 1; step <= 2; step++) {
+      // Current + next 3–4: cover + ~512 KB stream head.
+      unawaited(_covers.coverForTrack(cur));
+      unawaited(_warmHttpsStream(cur, bytes: 786432));
+      for (var step = 1; step <= 4; step++) {
         final next = i + step;
         if (next >= queue.length) break;
         final track = queue[next];
@@ -1015,7 +1023,7 @@ class PlayerController extends ChangeNotifier {
     await _prefetch.prefetchUpcoming(queue: queue, currentIndex: i, count: 4);
   }
 
-  Future<void> _warmHttpsStream(TrackItem track) async {
+  Future<void> _warmHttpsStream(TrackItem track, {int bytes = 524288}) async {
     try {
       final server = await _servers.getServer(track.serverId);
       if (server == null || !server.isHttps) return;
@@ -1024,6 +1032,7 @@ class PlayerController extends ChangeNotifier {
         server: server,
         trackPathOrId: track.path,
         password: password,
+        bytes: bytes,
       );
     } catch (_) {}
   }
@@ -1447,19 +1456,95 @@ class PlayerController extends ChangeNotifier {
     final listenedMs = _listened.inMilliseconds;
     _listened = Duration.zero;
     if (listenedMs < 5000) return;
+    final event = PlaybackEvent(
+      serverId: track.serverId,
+      trackPath: track.path,
+      title: displayTitle.isEmpty ? track.title : displayTitle,
+      artist: displayArtist.isEmpty ? track.artist : displayArtist,
+      album: displayAlbum.isEmpty ? track.album : displayAlbum,
+      listenedMs: listenedMs,
+      playedAt: DateTime.now(),
+    );
+    unawaited(_history.record(event));
     unawaited(
-      _history.record(
-        PlaybackEvent(
-          serverId: track.serverId,
-          trackPath: track.path,
-          title: displayTitle.isEmpty ? track.title : displayTitle,
-          artist: displayArtist.isEmpty ? track.artist : displayArtist,
-          album: displayAlbum.isEmpty ? track.album : displayAlbum,
-          listenedMs: listenedMs,
-          playedAt: DateTime.now(),
+      _scrobbleRemote(
+        track: track.copyWith(
+          title: event.title,
+          artist: event.artist,
+          album: event.album,
         ),
+        listenedMs: listenedMs,
+        progressMs: position.inMilliseconds,
+        playedAt: event.playedAt,
       ),
     );
+  }
+
+  /// POST /v1/plays to the HTTPS library (Basic auth) when configured.
+  Future<void> _scrobbleRemote({
+    required TrackItem track,
+    required int listenedMs,
+    required int progressMs,
+    required DateTime playedAt,
+  }) async {
+    try {
+      ServerConfig? sink;
+      if (track.protocol == ServerProtocol.https) {
+        sink = await _servers.getServer(track.serverId);
+      }
+      if (sink == null || !sink.isHttps) {
+        for (final s in await _servers.listServers()) {
+          if (s.isHttps) {
+            sink = s;
+            break;
+          }
+        }
+      }
+      if (sink == null || !sink.isHttps) return;
+
+      final password = await _servers.passwordFor(sink.id);
+      if (sink.username.trim().isEmpty || password.isEmpty) return;
+
+      final deviceId = await _credentials.deviceId();
+      if (!_deviceUpserted) {
+        _deviceUpserted = true;
+        unawaited(
+          _uriBuilder.https.upsertDevice(
+            server: sink,
+            password: password,
+            deviceId: deviceId,
+          ),
+        );
+      }
+
+      final loopMode = switch (loop) {
+        Loop.file => 'file',
+        Loop.playlist => 'playlist',
+        Loop.off => 'off',
+      };
+      final source = track.protocol == ServerProtocol.local
+          ? 'local_folder'
+          : (track.protocol == ServerProtocol.https ? 'folder' : 'folder');
+
+      await _uriBuilder.https.postPlay(
+        server: sink,
+        password: password,
+        clientEventId: _uuid.v4(),
+        deviceId: deviceId,
+        track: track,
+        listenedMs: listenedMs,
+        progressMs: progressMs,
+        playedAt: playedAt,
+        serverName: sink.name,
+        host: sink.isHttps ? sink.host : (sink.host),
+        shuffle: shuffle,
+        loopMode: loopMode,
+        source: source,
+        durationMs: duration > Duration.zero ? duration.inMilliseconds : null,
+      );
+    } catch (_) {
+      // Local history already saved; remote scrobble is best-effort.
+    }
   }
 
   @override

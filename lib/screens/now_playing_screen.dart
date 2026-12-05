@@ -191,7 +191,6 @@ class NowPlayingScreen extends StatelessWidget {
                                 size: coverSize,
                                 borderRadius: 28,
                                 fallbackColor: AppTheme.missingCover,
-                                loading: settling && !isModule,
                                 formatBadge: (!isModule &&
                                         !hasCover &&
                                         previousCover == null &&

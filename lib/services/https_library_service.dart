@@ -1,9 +1,12 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:http/http.dart' as http;
 
 import '../models/remote_entry.dart';
 import '../models/server_config.dart';
+import '../models/track_item.dart';
+import 'audio_extensions.dart';
 
 /// Client for Nazrin HTTPS cloud libraries (fuckspotify / backoffice).
 /// Auth: username + password (HTTP Basic). No API keys.
@@ -173,22 +176,110 @@ class HttpsLibraryService {
     return res.bodyBytes;
   }
 
-  /// Prefetch first ~256 KB via Range so skip → play is faster.
+  /// Prefetch first ~512 KB via Range so skip → play is faster.
   Future<void> warmStream({
     required ServerConfig server,
     required String trackPathOrId,
     required String password,
+    int bytes = 524288,
   }) async {
     final id = _trackId(trackPathOrId);
     final headers = _headers(server, password);
-    headers['Range'] = 'bytes=0-262143';
+    headers['Range'] = 'bytes=0-${bytes - 1}';
     final res = await _client
         .get(
           _uri(server, '/v1/library/tracks/$id/stream'),
           headers: headers,
         )
+        .timeout(const Duration(seconds: 15));
+    // Touch body so the edge keeps the object warm.
+    if (res.bodyBytes.isNotEmpty) return;
+  }
+
+  /// Listening / scrobble — same Basic auth as the library.
+  Future<void> postPlay({
+    required ServerConfig server,
+    required String password,
+    required String clientEventId,
+    required String deviceId,
+    required TrackItem track,
+    required int listenedMs,
+    required int progressMs,
+    required DateTime playedAt,
+    required String serverName,
+    required String host,
+    bool shuffle = false,
+    String loopMode = 'off',
+    String source = 'folder',
+    int? durationMs,
+  }) async {
+    final path = track.path;
+    final fmt = extensionOf(path);
+    final body = <String, Object?>{
+      'client_event_id': clientEventId,
+      'device_id': deviceId,
+      'played_at': playedAt.toUtc().toIso8601String(),
+      'listened_ms': listenedMs,
+      'progress_ms': progressMs,
+      'source': source,
+      'shuffle': shuffle,
+      'loop_mode': loopMode,
+      'track': {
+        'server_id': track.serverId,
+        'server_name': serverName,
+        'protocol': track.protocol.name,
+        'host': host,
+        'path': path,
+        'title': track.title,
+        'artist': track.artist,
+        'album': track.album,
+        'format': fmt.isEmpty ? null : fmt,
+        'duration_ms': durationMs,
+        'is_module': needsWavTranscode(path),
+      },
+    };
+    final res = await _client
+        .post(
+          _uri(server, '/v1/plays'),
+          headers: {
+            ..._headers(server, password),
+            'Content-Type': 'application/json',
+          },
+          body: jsonEncode(body),
+        )
         .timeout(const Duration(seconds: 12));
-    // Drain a little so the edge/CDN keeps the object warm; ignore body.
-    if (res.bodyBytes.length > 64) return;
+    if (res.statusCode == 401 || res.statusCode == 403) {
+      throw StateError('Usuario o contraseña incorrectos');
+    }
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      throw StateError('Scrobble ${res.statusCode}: ${res.body}');
+    }
+  }
+
+  Future<void> upsertDevice({
+    required ServerConfig server,
+    required String password,
+    required String deviceId,
+  }) async {
+    final platform = Platform.isIOS
+        ? 'ios'
+        : (Platform.isAndroid ? 'android' : 'other');
+    final res = await _client
+        .post(
+          _uri(server, '/v1/devices/upsert'),
+          headers: {
+            ..._headers(server, password),
+            'Content-Type': 'application/json',
+          },
+          body: jsonEncode({
+            'device_id': deviceId,
+            'platform': platform,
+            'app_version': '1.3.9+24',
+          }),
+        )
+        .timeout(const Duration(seconds: 10));
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      // Non-fatal — plays can still succeed without device upsert.
+    }
   }
 }
