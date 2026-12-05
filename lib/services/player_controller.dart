@@ -289,6 +289,7 @@ class PlayerController extends ChangeNotifier {
     _subs.addAll([
       _player!.stream.playWhenReady.listen((value) {
         playing = value;
+        _listenOnPlayingChanged(value);
         if (value) {
           _startBufferWindow();
         } else if (!buffering && !switchingTrack) {
@@ -299,6 +300,7 @@ class PlayerController extends ChangeNotifier {
       }),
       _player!.stream.buffering.listen((value) {
         buffering = value;
+        _listenOnBufferingChanged(value);
         if (!value && switchingTrack && duration > Duration.zero) {
           switchingTrack = false;
         }
@@ -601,6 +603,7 @@ class PlayerController extends ChangeNotifier {
     queue = List.of(tracks);
     index = startIndex.clamp(0, queue.length - 1);
     lastPlayed = queue[index];
+    _beginListenSession();
     switchingTrack = true;
     _beginCoverTransition(forTrack: queue[index], fromTrack: fromTrack);
     metadata = {};
@@ -649,6 +652,7 @@ class PlayerController extends ChangeNotifier {
       if (_skipSuperseded(startIndex, gen)) return;
       switchingTrack = false;
       buffering = false;
+      if (play || playing) _listenRunningSince ??= DateTime.now();
       notifyListeners();
       _finishCoverTransition();
       unawaited(_pushMediaSession());
@@ -932,6 +936,7 @@ class PlayerController extends ChangeNotifier {
       final fromTrack = current;
       index = newIndex;
       lastPlayed = queue[index];
+      _beginListenSession();
       switchingTrack = true;
       _beginCoverTransition(forTrack: queue[index], fromTrack: fromTrack);
       metadata = {};
@@ -951,6 +956,7 @@ class PlayerController extends ChangeNotifier {
         if (index != newIndex) return;
         switchingTrack = false;
         buffering = false;
+        if (playing) _listenRunningSince ??= DateTime.now();
         notifyListeners();
         _finishCoverTransition();
         unawaited(_pushMediaSession());
@@ -1221,6 +1227,8 @@ class PlayerController extends ChangeNotifier {
   Future<void> _skipTo(int target) async {
     if (queue.isEmpty || target < 0 || target >= queue.length) return;
     _pendingSkipIndex = target;
+    // Scrobble the track we're leaving before the UI index jumps ahead.
+    if (index != target) _commitHistory();
     index = target;
     lastPlayed = queue[target];
     switchingTrack = true;
@@ -1231,7 +1239,6 @@ class PlayerController extends ChangeNotifier {
       while (_pendingSkipIndex != null) {
         final go = _pendingSkipIndex!;
         _pendingSkipIndex = null;
-        _commitHistory();
         await playTracks(queue, startIndex: go);
       }
     } finally {
@@ -1540,19 +1547,75 @@ class PlayerController extends ChangeNotifier {
     return fileNameOf(path);
   }
 
-  Duration _listened = Duration.zero;
-  Duration _lastPosition = Duration.zero;
+  /// One listen session = one track play (Spotify-style), not a mid-song snapshot.
+  DateTime? _listenStartedAt;
+  Duration _listenAccumulated = Duration.zero;
+  DateTime? _listenRunningSince;
+  Timer? _longPauseCommit;
+  static const _longPauseBeforeScrobble = Duration(seconds: 30);
+
+  void _beginListenSession() {
+    _longPauseCommit?.cancel();
+    _listenFlushWallClock();
+    _listenAccumulated = Duration.zero;
+    _listenRunningSince = null;
+    _listenStartedAt = DateTime.now();
+    // Wall clock starts only when playWhenReady && !buffering (real audio).
+  }
+
+  void _listenFlushWallClock() {
+    final since = _listenRunningSince;
+    if (since == null) return;
+    final delta = DateTime.now().difference(since);
+    if (delta > Duration.zero) {
+      _listenAccumulated += delta;
+    }
+    _listenRunningSince = null;
+  }
+
+  void _listenOnPlayingChanged(bool isPlaying) {
+    if (isPlaying) {
+      _longPauseCommit?.cancel();
+      // Resume after a long-pause scrobble: open a new session.
+      if (_listenStartedAt == null && current != null) {
+        _beginListenSession();
+      } else if (!buffering) {
+        _listenRunningSince ??= DateTime.now();
+      }
+      return;
+    }
+    // Pause / stop: freeze wall clock (buffering does the same separately).
+    _listenFlushWallClock();
+    if (!switchingTrack) {
+      _longPauseCommit?.cancel();
+      _longPauseCommit = Timer(_longPauseBeforeScrobble, _commitHistory);
+    }
+  }
+
+  void _listenOnBufferingChanged(bool isBuffering) {
+    if (isBuffering) {
+      _listenFlushWallClock();
+      return;
+    }
+    if (playing) {
+      _listenRunningSince ??= DateTime.now();
+    }
+  }
 
   void _commitHistory() {
     final track = current;
     if (track == null) return;
-    if (position > _lastPosition) {
-      _listened += position - _lastPosition;
-    }
-    _lastPosition = Duration.zero;
-    final listenedMs = _listened.inMilliseconds;
-    _listened = Duration.zero;
+    _longPauseCommit?.cancel();
+    _listenFlushWallClock();
+    final listenedMs = _listenAccumulated.inMilliseconds;
+    final started = _listenStartedAt ?? DateTime.now();
+    final progressMs = position.inMilliseconds;
+    // Reset before async work so we never double-post the same session.
+    _listenAccumulated = Duration.zero;
+    _listenRunningSince = null;
+    _listenStartedAt = null;
     if (listenedMs < 5000) return;
+
     final event = PlaybackEvent(
       serverId: track.serverId,
       trackPath: track.path,
@@ -1560,7 +1623,7 @@ class PlayerController extends ChangeNotifier {
       artist: displayArtist.isEmpty ? track.artist : displayArtist,
       album: displayAlbum.isEmpty ? track.album : displayAlbum,
       listenedMs: listenedMs,
-      playedAt: DateTime.now(),
+      playedAt: started,
     );
     unawaited(_history.record(event));
     unawaited(
@@ -1571,18 +1634,20 @@ class PlayerController extends ChangeNotifier {
           album: event.album,
         ),
         listenedMs: listenedMs,
-        progressMs: position.inMilliseconds,
-        playedAt: event.playedAt,
+        progressMs: progressMs < 0 ? 0 : progressMs,
+        playedAt: started,
+        durationMs: duration > Duration.zero ? duration.inMilliseconds : null,
       ),
     );
   }
 
-  /// POST /v1/plays to the HTTPS library (Basic auth) when configured.
+  /// POST /v1/plays once per listen session (Basic auth).
   Future<void> _scrobbleRemote({
     required TrackItem track,
     required int listenedMs,
     required int progressMs,
     required DateTime playedAt,
+    int? durationMs,
   }) async {
     try {
       ServerConfig? sink;
@@ -1619,9 +1684,6 @@ class PlayerController extends ChangeNotifier {
         Loop.playlist => 'playlist',
         Loop.off => 'off',
       };
-      final source = track.protocol == ServerProtocol.local
-          ? 'local_folder'
-          : (track.protocol == ServerProtocol.https ? 'folder' : 'folder');
 
       await _uriBuilder.https.postPlay(
         server: sink,
@@ -1633,21 +1695,20 @@ class PlayerController extends ChangeNotifier {
         progressMs: progressMs,
         playedAt: playedAt,
         serverName: sink.name,
-        host: sink.isHttps ? sink.host : (sink.host),
+        host: sink.host,
         shuffle: shuffle,
         loopMode: loopMode,
-        source: source,
-        durationMs: duration > Duration.zero ? duration.inMilliseconds : null,
+        source: track.protocol == ServerProtocol.local ? 'local_folder' : 'folder',
+        durationMs: durationMs,
       );
     } catch (_) {
-      // Local history already saved; remote scrobble is best-effort.
+      // Local history already saved; remote is best-effort.
     }
   }
 
   @override
   void notifyListeners() {
     if (current != null) {
-      _lastPosition = position;
       lastPlayed = current;
     }
     super.notifyListeners();
@@ -1657,6 +1718,7 @@ class PlayerController extends ChangeNotifier {
   void dispose() {
     _bitrateSettle?.cancel();
     _sessionPersist?.cancel();
+    _longPauseCommit?.cancel();
     _stopBufferWindow();
     _stopOpenmptUiTick();
     unawaited(persistSession());
