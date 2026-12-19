@@ -1,21 +1,40 @@
 # Nazrin
 
-Remote audio player for **iOS**, **Android**, and **Windows** with wide codecs (FFmpeg/mpv) and **SMB 2/3**, **FTP**, **FTPS**, **SFTP**, plus local folders.
+Remote audio player for **iOS**, **Android**, and **Windows** with wide codecs (FFmpeg/mpv), **SMB 2/3**, **FTP**, **FTPS**, **SFTP** and local folders.
 
 UI texts follow the device language: **Spanish** or **English**.
 
 ## Features
 
-- FLAC, ALAC, Opus, APE, WavPack, DSD and common formats
-- Tracker / OpenMPT extensions in the browser (`xm`, `it`, `s3m`, `mod`, …) and chip formats (`vgm`, …) when the bundled FFmpeg build can demux them
-- SMB streaming + FTP range proxy
-- Queue prefetch cache for the next tracks (mobile-friendly)
-- Mini player footer with open transition
-- Album folder covers, album header with total duration, and **Play everything** (album 1 → 2 → 3…)
-- Windows desktop shell with left sidebar (Spotify-like) and desktop shortcut
-- Animated title / artist / album on track change
-- Top toast errors (noisy SMB `pollhup` logs filtered)
-- Local history ready for a future Wrapped
+### Playback and formats
+
+- FLAC, ALAC, Opus, APE, WavPack, DSD and common formats (mpv + FFmpeg).
+- Tracker modules through **libopenmpt** (`xm`, `it`, `s3m`, `mod`, …) and chip formats (`vgm`, …) when the bundled FFmpeg build can demux them. Module sample rate is configurable.
+- Player views: original artwork or a live **oscilloscope** (stereo master; one scope per channel for modules).
+- Format pill (`.xm`, `.flac`, …) in the footer and as placeholder when there is no cover art.
+- Queue prefetch cache for the next tracks (mobile-friendly).
+
+### Library
+
+- SMB streaming + FTP range proxy; HTTPS libraries.
+- Local folders (iOS uses security-scoped bookmarks).
+- Album folder covers (`cover` / `folder` / `front`), album header with total duration, and **Play all** / **Play everything** (album 1 → 2 → 3…).
+- Local history: recent plays and *Continue listening*.
+
+### Share to Instagram Stories (iOS)
+
+- In *Now Playing*, the 3-line menu has **Share to Stories** and **Options** (player view).
+- The card follows the Apple Music look: the cover blurred as 9:16 background plus a card with cover, title and artist. Nothing else from the player is exposed.
+- Modules and files without art show the format pill on the card.
+- Needs Instagram installed. The Meta App ID lives in `InstagramStoryShare.facebookAppId` (`lib/services/instagram_story_share.dart`).
+
+### UI
+
+- Mini player footer with open transition and shared cover hero.
+- Windows desktop shell with left sidebar (Spotify-like) and desktop shortcut.
+- Animated title / artist / album on track change.
+- Top toast errors (noisy SMB `pollhup` logs filtered).
+- **Discord Rich Presence** on desktop.
 
 ## Develop
 
@@ -26,6 +45,30 @@ flutter run
 flutter run -d windows
 ```
 
-## IPA for SideStore
+## iOS IPA
 
-Push to `main`/`master` or run the **iOS IPA** workflow, download the artifact, install with SideStore.
+Both flows produce an **unsigned** IPA to sideload (SideStore, etc.).
+
+### Option A: GitHub Actions (macOS)
+
+Push to `main`/`master` or run the **iOS IPA** workflow, then download the `Nazrin-ipa` artifact.
+
+### Option B: Windows with xcross (no Mac, no Apple ID)
+
+Requirements: xcross with Swift, LLVM and the Darwin SDK extracted from an `Xcode.xip`, plus `unzip` and `lipo` on `PATH`.
+
+```powershell
+# 1. Build libopenmpt for iphoneos arm64 and vendor it into the local plugin
+pwsh ios/OpenMPT/build_libopenmpt.ps1
+
+# 2. Unsigned IPA
+xcross flutter build --release --ipa
+# -> build/xcross-ios/iosplayer.ipa
+```
+
+Notes:
+
+- libopenmpt is linked through the local SwiftPM plugin `packages/nazrin_openmpt`, because xcross ignores the Runner `OTHER_LDFLAGS`. The vendored sources (`Vendor/`) are generated and git-ignored.
+- `dsymutil` may crash on Windows; the build continues without `App.framework.dSYM`.
+- Dart on Windows is not long-path aware: if the FFmpeg native-asset hook fails on paths over 260 characters, move the hooks cache to a short path (e.g. a junction from `.dart_tool/hooks_runner`).
+- Avoid `xcross auth` with your main Apple ID; the unsigned build does not need it.
