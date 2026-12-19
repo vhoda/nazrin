@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -6,9 +7,11 @@ import 'package:http/http.dart' as http;
 
 import '../widgets/story_share_card.dart';
 import 'player_controller.dart';
+import 'story_audio_clip.dart';
 
 enum StoryShareResult {
   shared,
+  sharedWithoutAudio,
   appIdMissing,
   instagramMissing,
   nothingPlaying,
@@ -16,6 +19,8 @@ enum StoryShareResult {
 }
 
 /// Instagram Stories share (iOS pasteboard + `instagram-stories://`).
+/// Background is a ~10 s video with the track audio when it can be cut,
+/// otherwise the still blurred cover.
 class InstagramStoryShare {
   InstagramStoryShare._();
 
@@ -26,19 +31,28 @@ class InstagramStoryShare {
 
   static bool get isSupported => !kIsWeb && Platform.isIOS;
 
-  static Future<StoryShareResult> shareNowPlaying(
-    PlayerController player,
-  ) async {
-    if (!isSupported) return StoryShareResult.failed;
+  /// [detail] explains why the audio was dropped (sharedWithoutAudio).
+  static Future<({StoryShareResult result, String? detail})> shareNowPlaying(
+    PlayerController player, {
+    bool withAudio = true,
+  }) async {
+    ({StoryShareResult result, String? detail}) only(StoryShareResult r) =>
+        (result: r, detail: null);
+
+    if (!isSupported) return only(StoryShareResult.failed);
     final appId = facebookAppId.trim();
-    if (appId.isEmpty) return StoryShareResult.appIdMissing;
+    if (appId.isEmpty) return only(StoryShareResult.appIdMissing);
 
     final title = player.displayTitle.trim();
-    if (title.isEmpty) return StoryShareResult.nothingPlaying;
+    if (title.isEmpty) return only(StoryShareResult.nothingPlaying);
 
+    final clipStart = StoryAudioClip.startFor(
+      player.positionListenable.value,
+      player.duration,
+    );
     try {
       if (await _channel.invokeMethod<bool>('isAvailable') != true) {
-        return StoryShareResult.instagramMissing;
+        return only(StoryShareResult.instagramMissing);
       }
 
       final isModule = player.isCurrentModule;
@@ -52,23 +66,44 @@ class InstagramStoryShare {
       final background = await StoryShareCard.renderBackground(data);
       final sticker = await StoryShareCard.renderSticker(data);
 
+      // Audio is optional: on failure the story falls back to a still image.
+      File? video;
+      String? audioError;
+      if (withAudio) {
+        try {
+          final made = await StoryAudioClip.makeVideo(
+            player,
+            background: background,
+            start: clipStart,
+          ).timeout(const Duration(seconds: 60));
+          video = made.video;
+          audioError = made.error;
+        } on TimeoutException {
+          audioError = 'tiempo agotado';
+        } catch (e) {
+          audioError = '$e';
+        }
+        if (audioError != null) debugPrint('Stories audio failed: $audioError');
+      }
+
       final opened = await _channel.invokeMethod<bool>('share', {
         'appId': appId,
         'background': background,
         'sticker': sticker,
+        if (video != null) 'videoPath': video.path,
       });
-      return opened == true
-          ? StoryShareResult.shared
-          : StoryShareResult.instagramMissing;
+      if (opened != true) return only(StoryShareResult.instagramMissing);
+      if (!withAudio || video != null) return only(StoryShareResult.shared);
+      return (result: StoryShareResult.sharedWithoutAudio, detail: audioError);
     } on PlatformException catch (e) {
       if (e.code == 'instagram_missing') {
-        return StoryShareResult.instagramMissing;
+        return only(StoryShareResult.instagramMissing);
       }
       debugPrint('Stories share failed: ${e.code} ${e.message}');
-      return StoryShareResult.failed;
+      return only(StoryShareResult.failed);
     } catch (e) {
       debugPrint('Stories share failed: $e');
-      return StoryShareResult.failed;
+      return only(StoryShareResult.failed);
     }
   }
 

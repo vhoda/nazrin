@@ -208,6 +208,23 @@ class AppStrings {
   String get playerOptionsHint => _es
       ? 'Vista del reproductor: original u osciloscopio'
       : 'Player view: artwork or oscilloscope';
+  String get storyModeImage => _es ? 'Solo imagen' : 'Image only';
+  String get storyModeImageHint => _es
+      ? 'Fondo con la carátula y la tarjeta, sin audio'
+      : 'Cover background and card, no audio';
+  String get storyModeAudio => _es ? 'Con audio (10 s)' : 'With audio (10 s)';
+  String get storyModeAudioHint => _es
+      ? 'Video corto con el tramo que estás escuchando'
+      : 'Short video with the part you are listening to';
+  String get storiesPreparing => _es
+      ? 'Preparando historia con audio…'
+      : 'Preparing story with audio…';
+  String storiesSharedWithoutAudio(String? detail) {
+    final base = _es ? 'Historia sin audio' : 'Story shared without audio';
+    final text = detail?.trim() ?? '';
+    if (text.isEmpty) return base;
+    return '$base: ${text.length > 180 ? '${text.substring(0, 180)}…' : text}';
+  }
   String get storiesAppIdMissing => _es
       ? 'Falta configurar el App ID de Meta para Historias'
       : 'The Meta App ID for Stories is not configured';

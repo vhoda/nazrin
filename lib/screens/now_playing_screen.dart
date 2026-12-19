@@ -108,7 +108,7 @@ class NowPlayingScreen extends StatelessWidget {
                     selected: false,
                     onTap: () {
                       Navigator.pop(ctx);
-                      _shareToStories(context, player);
+                      _openStoryModeSheet(context, player);
                     },
                   ),
                 _ViewOption(
@@ -129,15 +129,78 @@ class NowPlayingScreen extends StatelessWidget {
     );
   }
 
-  Future<void> _shareToStories(
+  Future<void> _openStoryModeSheet(
     BuildContext context,
     PlayerController player,
-  ) async {
+  ) {
+    final s = AppStrings.of(context);
+    return showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: AppTheme.missingCover,
+      showDragHandle: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (ctx) {
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  s.shareToStories,
+                  style: Theme.of(ctx).textTheme.titleMedium
+                      ?.copyWith(fontWeight: FontWeight.w700),
+                ),
+                const SizedBox(height: 8),
+                _ViewOption(
+                  title: s.storyModeImage,
+                  subtitle: s.storyModeImageHint,
+                  icon: Icons.image_rounded,
+                  selected: false,
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    _shareToStories(context, player, withAudio: false);
+                  },
+                ),
+                _ViewOption(
+                  title: s.storyModeAudio,
+                  subtitle: s.storyModeAudioHint,
+                  icon: Icons.graphic_eq_rounded,
+                  selected: false,
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    _shareToStories(context, player, withAudio: true);
+                  },
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Future<void> _shareToStories(
+    BuildContext context,
+    PlayerController player, {
+    required bool withAudio,
+  }) async {
     final s = AppStrings.of(context);
     await HapticFeedback.selectionClick();
-    final result = await InstagramStoryShare.shareNowPlaying(player);
-    final message = switch (result) {
+    if (withAudio && context.mounted) {
+      TopToast.show(context, message: s.storiesPreparing, isError: false);
+    }
+    final outcome = await InstagramStoryShare.shareNowPlaying(
+      player,
+      withAudio: withAudio,
+    );
+    final message = switch (outcome.result) {
       StoryShareResult.shared => null,
+      StoryShareResult.sharedWithoutAudio =>
+        s.storiesSharedWithoutAudio(outcome.detail),
       StoryShareResult.appIdMissing => s.storiesAppIdMissing,
       StoryShareResult.instagramMissing => s.storiesInstagramMissing,
       StoryShareResult.nothingPlaying => s.storiesNothingPlaying,
@@ -317,30 +380,29 @@ class NowPlayingScreen extends StatelessWidget {
                 );
               }
 
-              final coverSize = math
-                  .min(
-                    constraints.maxWidth - 40,
-                    constraints.maxHeight * 0.42,
-                  )
-                  .clamp(160.0, 300.0);
               return Padding(
                 padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
                 child: Column(
                   children: [
                     Expanded(
-                      child: Center(
-                        child: _CoverBlock(
-                          size: coverSize,
-                          showScope: showScope,
-                          pcm: pcm,
-                          coverBytes: coverBytes,
-                          coverUrl: coverUrl,
-                          previousCover: previousCover,
-                          previousCoverUrl: previousCoverUrl,
-                          hasCover: hasCover,
-                          isModule: isModule,
-                          settling: settling,
-                          formatBadge: formatBadge,
+                      // Cover fills the free area (Apple Music-like), square.
+                      child: LayoutBuilder(
+                        builder: (context, area) => Center(
+                          child: _CoverBlock(
+                            size: math
+                                .min(area.maxWidth, area.maxHeight - 8)
+                                .clamp(160.0, 560.0),
+                            showScope: showScope,
+                            pcm: pcm,
+                            coverBytes: coverBytes,
+                            coverUrl: coverUrl,
+                            previousCover: previousCover,
+                            previousCoverUrl: previousCoverUrl,
+                            hasCover: hasCover,
+                            isModule: isModule,
+                            settling: settling,
+                            formatBadge: formatBadge,
+                          ),
                         ),
                       ),
                     ),

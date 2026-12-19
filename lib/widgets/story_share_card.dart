@@ -32,7 +32,10 @@ class StoryShareCard {
   static const backgroundSize = Size(1080, 1920);
   static const _stickerWidth = 720.0;
   static const _pad = 40.0;
-  static const _coverRadius = 22.0;
+  static const _coverRadius = 30.0;
+  static const _coverGap = 26.0;
+  static const _brandGap = 18.0;
+  static const _bottomPad = 24.0;
   static const _cardRadius = 36.0;
   static const _brandAsset = 'assets/brand/nazrin_icon.png';
   static const _titleColor = Color(0xFF111114);
@@ -116,12 +119,12 @@ class StoryShareCard {
 
     final height = _pad +
         coverSize +
-        30 +
+        _coverGap +
         title.height +
-        (artist == null ? 0 : 8 + artist.height) +
-        30 +
+        (artist == null ? 0 : 6 + artist.height) +
+        _brandGap +
         brandRowHeight +
-        _pad;
+        _bottomPad;
 
     final bounds = Rect.fromLTWH(0, 0, width, height.ceilToDouble());
     final recorder = ui.PictureRecorder();
@@ -134,15 +137,15 @@ class StoryShareCard {
     final coverRect = Rect.fromLTWH(_pad, _pad, coverSize, coverSize);
     await _paintCover(canvas, coverRect, data);
 
-    var y = coverRect.bottom + 30;
+    var y = coverRect.bottom + _coverGap;
     canvas.drawParagraph(title, Offset(_pad, y));
     y += title.height;
     if (artist != null) {
-      y += 8;
+      y += 6;
       canvas.drawParagraph(artist, Offset(_pad, y));
       y += artist.height;
     }
-    y += 30;
+    y += _brandGap;
 
     final icon = await _loadBrandIcon(brandIconSize);
     final iconRect = Rect.fromLTWH(

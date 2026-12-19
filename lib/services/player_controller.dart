@@ -576,6 +576,30 @@ class PlayerController extends ChangeNotifier {
       (coverUrl != null && coverUrl!.isNotEmpty) ||
       (coverBytes != null && coverBytes!.isNotEmpty);
 
+  /// Local copy of the current track (downloaded/cached if needed), for exports.
+  Future<File?> currentLocalFile() async {
+    final track = current ?? lastPlayed;
+    if (track == null) return null;
+    try {
+      final file = await _prefetch.ensureLocal(track);
+      return await file.exists() ? file : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// URI mpv plays for the current track (file, proxy or stream), for exports
+  /// when no local copy exists. Null for modules/chip (PCM engines).
+  Future<String?> currentPlaybackUri() async {
+    final track = current ?? lastPlayed;
+    if (track == null || needsWavTranscode(track.path)) return null;
+    try {
+      return (await _mediaFor(track)).uri;
+    } catch (_) {
+      return null;
+    }
+  }
+
   void _setCover(Uint8List bytes) {
     if (isCurrentModule) return;
     _lastGoodCover = bytes;
