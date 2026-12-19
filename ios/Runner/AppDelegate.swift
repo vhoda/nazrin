@@ -20,5 +20,8 @@ func nazrinOpenmptAnchor()
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "LocalFolderPlugin") {
       LocalFolderPlugin.register(with: registrar)
     }
+    if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "InstagramStoryPlugin") {
+      InstagramStoryPlugin.register(with: registrar)
+    }
   }
 }

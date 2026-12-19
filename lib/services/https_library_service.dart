@@ -111,6 +111,12 @@ class HttpsLibraryService {
       final title = item['title']?.toString();
       final artist = item['artist']?.toString();
       final album = item['album']?.toString();
+      final coverRaw = item['cover_url'] ?? item['coverUrl'];
+      final coverUrl = coverRaw?.toString().trim();
+      final durationRaw = item['duration_ms'] ?? item['durationMs'];
+      final durationMs = durationRaw is num
+          ? durationRaw.toInt()
+          : int.tryParse('$durationRaw');
       out.add(
         RemoteEntry(
           name: name,
@@ -126,6 +132,10 @@ class HttpsLibraryService {
               : null,
           album:
               (album != null && album.trim().isNotEmpty) ? album.trim() : null,
+          durationMs: (durationMs != null && durationMs > 0) ? durationMs : null,
+          coverUrl: (coverUrl != null && coverUrl.startsWith('https://'))
+              ? coverUrl
+              : null,
         ),
       );
     }
@@ -146,56 +156,69 @@ class HttpsLibraryService {
     );
   }
 
+  /// Public cover URL (no Basic). Prefer API `cover_url` when present.
   Uri coverUri({
     required ServerConfig server,
     required String trackPathOrId,
-    required String password,
+    String? coverUrl,
+    String? password,
   }) {
-    final id = _trackId(trackPathOrId);
-    return _mediaUri(
-      server,
-      '/v1/library/tracks/$id/cover',
-      password: password,
+    final explicit = coverUrl?.trim();
+    if (explicit != null && explicit.startsWith('https://')) {
+      return Uri.parse(explicit);
+    }
+    return Uri.parse(
+      publicCoverUrl(server: server, trackPathOrId: trackPathOrId),
     );
   }
 
+  /// `https://{host}/v1/public/covers/{id}` — anonymous GET for Discord / UI.
+  String publicCoverUrl({
+    required ServerConfig server,
+    required String trackPathOrId,
+  }) {
+    final id = _trackId(trackPathOrId);
+    return _uri(server, '/v1/public/covers/$id').toString();
+  }
+
+  /// Fetch cover bytes without Authorization (public covers).
   Future<List<int>?> fetchCoverBytes({
     required ServerConfig server,
     required String trackPathOrId,
-    required String password,
+    String? coverUrl,
+    String? password,
   }) async {
-    final id = _trackId(trackPathOrId);
-    final res = await _client
-        .get(
-          _uri(server, '/v1/library/tracks/$id/cover'),
-          headers: _headers(server, password),
-        )
-        .timeout(const Duration(seconds: 15));
+    final uri = coverUri(
+      server: server,
+      trackPathOrId: trackPathOrId,
+      coverUrl: coverUrl,
+    );
+    final res = await _client.get(uri).timeout(const Duration(seconds: 15));
     if (res.statusCode < 200 || res.statusCode >= 300) return null;
     if (res.bodyBytes.isEmpty) return null;
     return res.bodyBytes;
   }
 
   /// Prefetch a stream head via Range so skip → play is faster.
-  /// Call again as the playhead moves to keep neighboring tracks warm.
+  /// Drains the body without retaining it in a single [Uint8List].
   Future<void> warmStream({
     required ServerConfig server,
     required String trackPathOrId,
     required String password,
-    int bytes = 1048576,
+    int bytes = 524288,
   }) async {
     final id = _trackId(trackPathOrId);
-    final headers = _headers(server, password);
     final end = bytes < 1 ? 0 : bytes - 1;
-    headers['Range'] = 'bytes=0-$end';
-    final res = await _client
-        .get(
-          _uri(server, '/v1/library/tracks/$id/stream'),
-          headers: headers,
-        )
-        .timeout(const Duration(seconds: 20));
-    // Drain so CDN/edge keeps the object hot.
-    if (res.bodyBytes.isNotEmpty) return;
+    final req = http.Request(
+      'GET',
+      _uri(server, '/v1/library/tracks/$id/stream'),
+    );
+    req.headers.addAll(_headers(server, password));
+    req.headers['Range'] = 'bytes=0-$end';
+    final streamed =
+        await _client.send(req).timeout(const Duration(seconds: 20));
+    // Discard chunks — do not build bodyBytes (was retaining MBs each tick).
+    await streamed.stream.drain<void>();
   }
 
   /// Listening / scrobble — same Basic auth as the library.

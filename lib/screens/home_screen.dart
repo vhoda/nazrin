@@ -196,6 +196,16 @@ class ContenedorServers extends StatelessWidget {
                     color: scheme.onPrimaryContainer,
                   ),
                 ),
+                trailing: IconButton(
+                  tooltip: s.playEverything,
+                  onPressed: () {
+                    final shell = ShellController.maybeOf(context);
+                    if (shell != null) {
+                      shell.playLibraryEverything(server);
+                    }
+                  },
+                  icon: const Icon(Icons.play_circle_outline_rounded),
+                ),
                 onTap: () => HomeScreen._openLibrary(context, server),
               ),
         ],
@@ -361,17 +371,14 @@ class _SectionHeader extends StatelessWidget {
   }
 }
 
-Future<Uint8List?> _historyCoverBytes(
-  BuildContext context,
-  PlaybackEvent event,
-) async {
+TrackItem _historyTrack(BuildContext context, PlaybackEvent event) {
   final state = context.read<AppState>();
   final server = state.servers.cast<ServerConfig?>().firstWhere(
         (s) => s?.id == event.serverId,
         orElse: () => null,
       );
   final protocol = server?.protocol ?? ServerProtocol.local;
-  final track = TrackItem(
+  return TrackItem(
     id: 'history-cover-${event.serverId}-${event.trackPath}',
     serverId: event.serverId,
     protocol: protocol,
@@ -381,8 +388,19 @@ Future<Uint8List?> _historyCoverBytes(
     album: event.album,
     share: server?.share,
   );
-  // HTTPS uses /cover per track; SMB/local/FTP use folder art.
-  return CoverArtService.instance.coverForTrack(track);
+}
+
+Future<({Uint8List? bytes, String? url})> _historyCover(
+  BuildContext context,
+  PlaybackEvent event,
+) async {
+  final track = _historyTrack(context, event);
+  if (track.protocol == ServerProtocol.https) {
+    final url = await CoverArtService.instance.urlForTrack(track);
+    return (bytes: null, url: url);
+  }
+  final bytes = await CoverArtService.instance.coverForTrack(track);
+  return (bytes: bytes, url: null);
 }
 
 class _HistoryCoverThumb extends StatefulWidget {
@@ -396,6 +414,7 @@ class _HistoryCoverThumb extends StatefulWidget {
 
 class _HistoryCoverThumbState extends State<_HistoryCoverThumb> {
   Uint8List? _bytes;
+  String? _url;
   bool _loaded = false;
 
   @override
@@ -411,22 +430,25 @@ class _HistoryCoverThumbState extends State<_HistoryCoverThumb> {
         oldWidget.event.serverId != widget.event.serverId) {
       _loaded = false;
       _bytes = null;
+      _url = null;
       _load();
     }
   }
 
   Future<void> _load() async {
     try {
-      final bytes = await _historyCoverBytes(context, widget.event);
+      final art = await _historyCover(context, widget.event);
       if (!mounted) return;
       setState(() {
-        _bytes = bytes;
+        _bytes = art.bytes;
+        _url = art.url;
         _loaded = true;
       });
     } catch (_) {
       if (!mounted) return;
       setState(() {
         _bytes = null;
+        _url = null;
         _loaded = true;
       });
     }
@@ -435,12 +457,15 @@ class _HistoryCoverThumbState extends State<_HistoryCoverThumb> {
   @override
   Widget build(BuildContext context) {
     final isModule = needsWavTranscode(widget.event.trackPath);
+    final hasArt =
+        (_url != null && _url!.isNotEmpty) || (_bytes != null && _bytes!.isNotEmpty);
     return CoverArtView(
       bytes: _bytes,
+      url: _url,
       size: 44,
       borderRadius: 10,
       fallbackColor: AppTheme.missingCover,
-      formatBadge: (_loaded && _bytes == null) || isModule
+      formatBadge: (_loaded && !hasArt) || isModule
           ? '.${extensionOf(widget.event.trackPath)}'
           : null,
     );
@@ -459,6 +484,7 @@ class _ContinueCard extends StatefulWidget {
 
 class _ContinueCardState extends State<_ContinueCard> {
   Uint8List? _bytes;
+  String? _url;
   bool _loaded = false;
 
   @override
@@ -474,22 +500,25 @@ class _ContinueCardState extends State<_ContinueCard> {
         oldWidget.event.serverId != widget.event.serverId) {
       _loaded = false;
       _bytes = null;
+      _url = null;
       _load();
     }
   }
 
   Future<void> _load() async {
     try {
-      final bytes = await _historyCoverBytes(context, widget.event);
+      final art = await _historyCover(context, widget.event);
       if (!mounted) return;
       setState(() {
-        _bytes = bytes;
+        _bytes = art.bytes;
+        _url = art.url;
         _loaded = true;
       });
     } catch (_) {
       if (!mounted) return;
       setState(() {
         _bytes = null;
+        _url = null;
         _loaded = true;
       });
     }
@@ -499,6 +528,8 @@ class _ContinueCardState extends State<_ContinueCard> {
   Widget build(BuildContext context) {
     const coverSize = 148.0;
     final scheme = Theme.of(context).colorScheme;
+    final hasArt =
+        (_url != null && _url!.isNotEmpty) || (_bytes != null && _bytes!.isNotEmpty);
     return SizedBox(
       width: coverSize,
       child: Material(
@@ -511,10 +542,11 @@ class _ContinueCardState extends State<_ContinueCard> {
             children: [
               CoverArtView(
                 bytes: _bytes,
+                url: _url,
                 size: coverSize,
                 borderRadius: 18,
                 fallbackColor: AppTheme.missingCover,
-                formatBadge: _loaded && _bytes == null
+                formatBadge: _loaded && !hasArt
                     ? '.${extensionOf(widget.event.trackPath)}'
                     : null,
               ),

@@ -13,6 +13,7 @@ import '../widgets/large_title.dart';
 import '../widgets/top_toast.dart';
 import 'browser_screen.dart';
 import 'server_editor_screen.dart';
+import 'shell_screen.dart';
 
 class ServersScreen extends StatelessWidget {
   const ServersScreen({super.key});
@@ -92,33 +93,53 @@ class ServersScreen extends StatelessWidget {
                           ),
                         );
                       },
-                      trailing: PopupMenuButton<String>(
-                        onSelected: (value) async {
-                          if (value == 'edit') {
-                            final ok = await confirmAction(
-                              context,
-                              title: s.editServer,
-                              message: s.areYouSure,
-                            );
-                            if (!ok || !context.mounted) return;
-                            await _edit(context, server: server);
-                          } else if (value == 'delete') {
-                            final ok = await confirmAction(
-                              context,
-                              title: s.delete,
-                              message: s.areYouSure,
-                            );
-                            if (!ok || !context.mounted) return;
-                            await state.serverRepository
-                                .deleteServer(server.id);
-                            await state.refresh();
-                          }
-                        },
-                        itemBuilder: (_) => [
-                          PopupMenuItem(value: 'edit', child: Text(s.edit)),
-                          PopupMenuItem(
-                            value: 'delete',
-                            child: Text(s.delete),
+                      trailing: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          IconButton(
+                            tooltip: s.playEverything,
+                            onPressed: () {
+                              final shell = ShellController.maybeOf(context);
+                              if (shell != null) {
+                                shell.playLibraryEverything(server);
+                              }
+                            },
+                            icon: const Icon(
+                              Icons.play_circle_outline_rounded,
+                            ),
+                          ),
+                          PopupMenuButton<String>(
+                            onSelected: (value) async {
+                              if (value == 'edit') {
+                                final ok = await confirmAction(
+                                  context,
+                                  title: s.editServer,
+                                  message: s.areYouSure,
+                                );
+                                if (!ok || !context.mounted) return;
+                                await _edit(context, server: server);
+                              } else if (value == 'delete') {
+                                final ok = await confirmAction(
+                                  context,
+                                  title: s.delete,
+                                  message: s.areYouSure,
+                                );
+                                if (!ok || !context.mounted) return;
+                                await state.serverRepository
+                                    .deleteServer(server.id);
+                                await state.refresh();
+                              }
+                            },
+                            itemBuilder: (_) => [
+                              PopupMenuItem(
+                                value: 'edit',
+                                child: Text(s.edit),
+                              ),
+                              PopupMenuItem(
+                                value: 'delete',
+                                child: Text(s.delete),
+                              ),
+                            ],
                           ),
                         ],
                       ),

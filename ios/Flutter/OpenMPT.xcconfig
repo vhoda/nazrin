@@ -1,5 +1,3 @@
-// Links a full libopenmpt into the app and exposes nazrin_openmpt_* wrappers
-// (ios/Runner/OpenMPTBridge.c) for Dart FFI via DynamicLibrary.process().
-// Built by ios/OpenMPT/build_libopenmpt.sh before flutter build ios.
-HEADER_SEARCH_PATHS=$(inherited) "$(PROJECT_DIR)/OpenMPT/lib/include"
-OTHER_LDFLAGS=$(inherited) -force_load "$(PROJECT_DIR)/OpenMPT/lib/libopenmpt.a" -lc++ -lz
+// libopenmpt is compiled and linked by the local nazrin_openmpt SwiftPM plugin
+// so xcross and Xcode share the same native path. Headers for OpenMPTBridge.c
+// still live in ios/OpenMPT/lib/include after the OpenMPT build scripts run.

@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../l10n/app_strings.dart';
+import 'nazrin_dialog.dart';
 
 Future<bool> confirmAction(
   BuildContext context, {
@@ -8,12 +9,11 @@ Future<bool> confirmAction(
   String? message,
 }) async {
   final s = AppStrings.of(context);
-  final result = await showDialog<bool>(
+  final result = await NazrinDialog.show<bool>(
     context: context,
     builder: (ctx) {
-      return AlertDialog(
+      return NazrinDialog(
         title: Text(title),
-        content: message == null || message.isEmpty ? null : Text(message),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(ctx, false),
@@ -24,6 +24,7 @@ Future<bool> confirmAction(
             child: Text(s.confirm),
           ),
         ],
+        child: message == null || message.isEmpty ? null : Text(message),
       );
     },
   );

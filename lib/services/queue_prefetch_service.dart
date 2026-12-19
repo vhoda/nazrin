@@ -26,6 +26,7 @@ class QueuePrefetchService {
   final Map<String, String> _ready = {};
   Directory? _root;
   int _generation = 0;
+  static const int _maxReady = 12;
 
   Future<Directory> _dir() async {
     if (_root != null) return _root!;
@@ -59,18 +60,23 @@ class QueuePrefetchService {
     final gen = ++_generation;
     if (queue.isEmpty || currentIndex < 0) return;
     final targets = <TrackItem>[];
+    final keepKeys = <String>{};
     // Previous window (for skip-back).
     for (var i = behind; i >= 1; i--) {
       final prev = currentIndex - i;
       if (prev < 0) continue;
       targets.add(queue[prev]);
+      keepKeys.add(_key(queue[prev]));
     }
     // Current + upcoming.
     for (var i = 0; i <= count; i++) {
       final next = currentIndex + i;
       if (next >= queue.length) break;
       targets.add(queue[next]);
+      keepKeys.add(_key(queue[next]));
     }
+    // Drop files outside the sliding window so disk/RAM don't grow for hours.
+    await _pruneExcept(keepKeys);
     for (final track in targets) {
       if (gen != _generation) return;
       try {
@@ -78,6 +84,29 @@ class QueuePrefetchService {
       } catch (_) {
         // Prefetch is best-effort.
       }
+    }
+  }
+
+  Future<void> _pruneExcept(Set<String> keepKeys) async {
+    final stale = _ready.keys.where((k) => !keepKeys.contains(k)).toList();
+    for (final key in stale) {
+      final path = _ready.remove(key);
+      if (path == null) continue;
+      // Never delete the user's real local library files.
+      if (!path.contains('nazrin_queue_cache')) continue;
+      try {
+        final f = File(path);
+        if (await f.exists()) await f.delete();
+      } catch (_) {}
+    }
+    while (_ready.length > _maxReady) {
+      final key = _ready.keys.first;
+      final path = _ready.remove(key);
+      if (path == null || !path.contains('nazrin_queue_cache')) continue;
+      try {
+        final f = File(path);
+        if (await f.exists()) await f.delete();
+      } catch (_) {}
     }
   }
 

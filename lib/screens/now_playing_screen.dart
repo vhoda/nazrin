@@ -1,11 +1,13 @@
 import 'dart:math' as math;
 
+import 'package:cupertino_ui/cupertino_ui.dart' show CupertinoIcons;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:mpv_audio_kit/mpv_audio_kit.dart';
 import 'package:provider/provider.dart';
 
 import '../l10n/app_strings.dart';
+import '../services/instagram_story_share.dart';
 import '../services/player_controller.dart';
 import '../theme/app_theme.dart';
 import '../widgets/app_page_route.dart';
@@ -13,6 +15,7 @@ import '../widgets/cover_placeholder.dart';
 import '../widgets/meta_placeholder.dart';
 import '../widgets/odometer_marquee.dart';
 import '../widgets/oscilloscope_view.dart';
+import '../widgets/top_toast.dart';
 import 'queue_screen.dart';
 
 class NowPlayingScreen extends StatelessWidget {
@@ -80,10 +83,73 @@ class NowPlayingScreen extends StatelessWidget {
     );
   }
 
+  Future<void> _openMenuSheet(BuildContext context, PlayerController player) {
+    final s = AppStrings.of(context);
+    return showModalBottomSheet<void>(
+      context: context,
+      backgroundColor: AppTheme.missingCover,
+      showDragHandle: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (ctx) {
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (InstagramStoryShare.isSupported)
+                  _ViewOption(
+                    title: s.shareToStories,
+                    subtitle: s.shareToStoriesHint,
+                    icon: CupertinoIcons.share,
+                    selected: false,
+                    onTap: () {
+                      Navigator.pop(ctx);
+                      _shareToStories(context, player);
+                    },
+                  ),
+                _ViewOption(
+                  title: s.playerOptions,
+                  subtitle: s.playerOptionsHint,
+                  icon: Icons.tune_rounded,
+                  selected: false,
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    _openViewSheet(context, player);
+                  },
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Future<void> _shareToStories(
+    BuildContext context,
+    PlayerController player,
+  ) async {
+    final s = AppStrings.of(context);
+    await HapticFeedback.selectionClick();
+    final result = await InstagramStoryShare.shareNowPlaying(player);
+    final message = switch (result) {
+      StoryShareResult.shared => null,
+      StoryShareResult.appIdMissing => s.storiesAppIdMissing,
+      StoryShareResult.instagramMissing => s.storiesInstagramMissing,
+      StoryShareResult.nothingPlaying => s.storiesNothingPlaying,
+      StoryShareResult.failed => s.storiesShareFailed,
+    };
+    if (message != null && context.mounted) {
+      TopToast.show(context, message: message);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
-    // Select fields — never watch the whole controller (position ticks janked
-    // cover blur + odometer on iPhone).
     final player = context.read<PlayerController>();
     final s = AppStrings.of(context);
     final scheme = Theme.of(context).colorScheme;
@@ -104,10 +170,18 @@ class NowPlayingScreen extends StatelessWidget {
     final coverBytes = context.select(
       (PlayerController p) => isModule ? null : p.coverBytes,
     );
+    final coverUrl = context.select(
+      (PlayerController p) => isModule ? null : p.coverUrl,
+    );
     final previousCover = context.select(
       (PlayerController p) => isModule ? null : p.previousCoverBytes,
     );
-    final hasCover = coverBytes != null && coverBytes.isNotEmpty;
+    final previousCoverUrl = context.select(
+      (PlayerController p) => isModule ? null : p.previousCoverUrl,
+    );
+    final hasCover = context.select(
+      (PlayerController p) => !isModule && p.hasCoverArt,
+    );
     final formatBadge = context.select((PlayerController p) => p.formatBadge);
     final showScope = context.select(
       (PlayerController p) =>
@@ -135,18 +209,24 @@ class NowPlayingScreen extends StatelessWidget {
         backgroundColor: const Color(0xFF141118),
         appBar: AppBar(
           backgroundColor: Colors.transparent,
+          toolbarHeight: 48,
           leading: IconButton(
             icon: const Icon(Icons.keyboard_arrow_down_rounded),
             onPressed: () => Navigator.of(context).maybePop(),
           ),
           title: Row(
             children: [
-              Flexible(child: Text(s.nowPlaying)),
+              Flexible(
+                child: Text(
+                  s.nowPlaying,
+                  style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
+                ),
+              ),
               if (settling) ...[
                 const SizedBox(width: 10),
                 const SizedBox(
-                  width: 16,
-                  height: 16,
+                  width: 14,
+                  height: 14,
                   child: CircularProgressIndicator(
                     strokeWidth: 2,
                     color: AppTheme.playerPrimarySoft,
@@ -166,196 +246,419 @@ class NowPlayingScreen extends StatelessWidget {
           ],
         ),
         body: SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Spacer(),
-                LayoutBuilder(
-                  builder: (context, constraints) {
-                    final coverSize = constraints.maxWidth;
-                    return Align(
-                      alignment: Alignment.center,
-                      child: showScope && pcm != null
-                          ? OscilloscopeView(
-                              pcm: pcm,
-                              size: coverSize,
-                              borderRadius: 28,
-                              // Modules too: master stereo scope (not per-channel).
-                              moduleMode: false,
-                            )
-                          : Hero(
-                              tag: 'nazrin-cover',
-                              child: CoverArtView(
-                                bytes: coverBytes,
-                                previousBytes: previousCover,
-                                size: coverSize,
-                                borderRadius: 28,
-                                fallbackColor: AppTheme.missingCover,
-                                formatBadge: (!isModule &&
-                                        !hasCover &&
-                                        previousCover == null &&
-                                        !settling)
-                                    ? formatBadge
-                                    : null,
-                                allowPreviousBlur: !isModule,
-                              ),
-                            ),
-                    );
-                  },
-                ),
-                const SizedBox(height: 28),
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    if (settling && titleRaw.isEmpty)
-                      const MetaPlaceholder(widthFactor: 0.62, height: 22)
-                    else
-                      OdometerMarquee(
-                        text: title,
-                        textAlign: TextAlign.start,
-                        height: 28,
-                        style: Theme.of(context).textTheme.headlineSmall
-                            ?.copyWith(
-                              fontWeight: FontWeight.w800,
-                              height: 1.15,
-                            ),
-                      ),
-                    const SizedBox(height: 8),
-                    if (showArtistPlaceholder)
-                      const MetaPlaceholder(widthFactor: 0.42, height: 18)
-                    else if (artist.isNotEmpty || settling)
-                      OdometerMarquee(
-                        text: artist.isEmpty && settling ? ' ' : artist,
-                        textAlign: TextAlign.start,
-                        height: 22,
-                        style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                              color: scheme.onSurfaceVariant,
-                              fontWeight: FontWeight.w600,
-                              height: 1.15,
-                            ),
-                      ),
-                    if (!isModule &&
-                        (album.isNotEmpty || showAlbumPlaceholder || settling)) ...[
-                      const SizedBox(height: 4),
-                      if (showAlbumPlaceholder)
-                        const MetaPlaceholder(widthFactor: 0.32, height: 14)
-                      else
-                        OdometerMarquee(
-                          text: album.isEmpty && settling ? ' ' : album,
-                          textAlign: TextAlign.start,
-                          height: 20,
-                          style: Theme.of(context).textTheme.bodyMedium
-                              ?.copyWith(
-                                color: scheme.onSurfaceVariant,
-                                height: 1.15,
-                              ),
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              final landscape = constraints.maxWidth >= 720 &&
+                  constraints.maxWidth > constraints.maxHeight * 0.95;
+
+              if (landscape) {
+                // Fill 16:9: big cover left, dense controls right (Spotify desktop).
+                final coverSize = math
+                    .min(constraints.maxHeight - 24, constraints.maxWidth * 0.36)
+                    .clamp(260.0, 420.0);
+                return Padding(
+                  padding: const EdgeInsets.fromLTRB(28, 4, 36, 16),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Center(
+                        child: _CoverBlock(
+                          size: coverSize,
+                          showScope: showScope,
+                          pcm: pcm,
+                          coverBytes: coverBytes,
+                          coverUrl: coverUrl,
+                          previousCover: previousCover,
+                          previousCoverUrl: previousCoverUrl,
+                          hasCover: hasCover,
+                          isModule: isModule,
+                          settling: settling,
+                          formatBadge: formatBadge,
                         ),
+                      ),
+                      const SizedBox(width: 36),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            const Spacer(flex: 2),
+                            _MetaBlock(
+                              settling: settling,
+                              titleRaw: titleRaw,
+                              title: title,
+                              showArtistPlaceholder: showArtistPlaceholder,
+                              artist: artist,
+                              isModule: isModule,
+                              album: album,
+                              showAlbumPlaceholder: showAlbumPlaceholder,
+                              scheme: scheme,
+                              large: true,
+                            ),
+                            const SizedBox(height: 28),
+                            _ControlsBlock(
+                              format: _format,
+                              player: player,
+                              playing: playing,
+                              shuffle: shuffle,
+                              loop: loop,
+                              details: details,
+                              scheme: scheme,
+                              onOpenMenu: () =>
+                                  _openMenuSheet(context, player),
+                              menuTooltip: s.playerMenu,
+                              large: true,
+                            ),
+                            const Spacer(flex: 3),
+                          ],
+                        ),
+                      ),
                     ],
-                  ],
-                ),
-                const SizedBox(height: 16),
-                _SeekBar(format: _format),
-                const SizedBox(height: 12),
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                  children: [
-                    IconButton(
-                      onPressed: () async {
-                        await HapticFeedback.selectionClick();
-                        await player.toggleShuffle();
-                      },
-                      icon: Icon(
-                        Icons.shuffle_rounded,
-                        color: shuffle
-                            ? AppTheme.playerPrimarySoft
-                            : scheme.onSurface,
-                      ),
-                    ),
-                    IconButton(
-                      iconSize: 36,
-                      onPressed: () async {
-                        await HapticFeedback.lightImpact();
-                        await player.previous();
-                      },
-                      icon: const Icon(Icons.skip_previous_rounded),
-                    ),
-                    FilledButton(
-                      style: FilledButton.styleFrom(
-                        shape: const CircleBorder(),
-                        padding: const EdgeInsets.all(18),
-                        backgroundColor: AppTheme.playerPrimary,
-                        foregroundColor: Colors.white,
-                      ),
-                      onPressed: () async {
-                        await HapticFeedback.mediumImpact();
-                        await player.playPause();
-                      },
-                      child: Icon(
-                        playing
-                            ? Icons.pause_rounded
-                            : Icons.play_arrow_rounded,
-                        size: 36,
-                      ),
-                    ),
-                    IconButton(
-                      iconSize: 36,
-                      onPressed: () async {
-                        await HapticFeedback.lightImpact();
-                        await player.next();
-                      },
-                      icon: const Icon(Icons.skip_next_rounded),
-                    ),
-                    IconButton(
-                      onPressed: () async {
-                        await HapticFeedback.selectionClick();
-                        await player.cycleLoop();
-                      },
-                      icon: Icon(
-                        switch (loop) {
-                          Loop.file => Icons.repeat_one_rounded,
-                          Loop.playlist => Icons.repeat_rounded,
-                          Loop.off => Icons.repeat_rounded,
-                        },
-                        color: loop == Loop.off
-                            ? scheme.onSurface
-                            : AppTheme.playerPrimarySoft,
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                Row(
+                  ),
+                );
+              }
+
+              final coverSize = math
+                  .min(
+                    constraints.maxWidth - 40,
+                    constraints.maxHeight * 0.42,
+                  )
+                  .clamp(160.0, 300.0);
+              return Padding(
+                padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
+                child: Column(
                   children: [
                     Expanded(
-                      child: Text(
-                        details,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: Theme.of(context).textTheme.labelMedium
-                            ?.copyWith(
-                              color: AppTheme.playerPrimarySoft,
-                              letterSpacing: 0.2,
-                            ),
+                      child: Center(
+                        child: _CoverBlock(
+                          size: coverSize,
+                          showScope: showScope,
+                          pcm: pcm,
+                          coverBytes: coverBytes,
+                          coverUrl: coverUrl,
+                          previousCover: previousCover,
+                          previousCoverUrl: previousCoverUrl,
+                          hasCover: hasCover,
+                          isModule: isModule,
+                          settling: settling,
+                          formatBadge: formatBadge,
+                        ),
                       ),
                     ),
-                    IconButton(
-                      tooltip: s.playerView,
-                      onPressed: () => _openViewSheet(context, player),
-                      icon: const Icon(
-                        Icons.settings_rounded,
-                        color: AppTheme.playerPrimarySoft,
-                      ),
+                    const SizedBox(height: 12),
+                    _MetaBlock(
+                      settling: settling,
+                      titleRaw: titleRaw,
+                      title: title,
+                      showArtistPlaceholder: showArtistPlaceholder,
+                      artist: artist,
+                      isModule: isModule,
+                      album: album,
+                      showAlbumPlaceholder: showAlbumPlaceholder,
+                      scheme: scheme,
+                    ),
+                    const SizedBox(height: 10),
+                    _ControlsBlock(
+                      format: _format,
+                      player: player,
+                      playing: playing,
+                      shuffle: shuffle,
+                      loop: loop,
+                      details: details,
+                      scheme: scheme,
+                      onOpenMenu: () => _openMenuSheet(context, player),
+                      menuTooltip: s.playerMenu,
                     ),
                   ],
                 ),
-                const Spacer(),
-              ],
-            ),
+              );
+            },
           ),
         ),
       ),
+    );
+  }
+}
+
+class _CoverBlock extends StatelessWidget {
+  const _CoverBlock({
+    required this.size,
+    required this.showScope,
+    required this.pcm,
+    required this.coverBytes,
+    required this.coverUrl,
+    required this.previousCover,
+    required this.previousCoverUrl,
+    required this.hasCover,
+    required this.isModule,
+    required this.settling,
+    required this.formatBadge,
+  });
+
+  final double size;
+  final bool showScope;
+  final Stream<PcmFrame>? pcm;
+  final List<int>? coverBytes;
+  final String? coverUrl;
+  final List<int>? previousCover;
+  final String? previousCoverUrl;
+  final bool hasCover;
+  final bool isModule;
+  final bool settling;
+  final String formatBadge;
+
+  @override
+  Widget build(BuildContext context) {
+    final stream = pcm;
+    final hasPrevious = previousCover != null ||
+        (previousCoverUrl != null && previousCoverUrl!.isNotEmpty);
+    return RepaintBoundary(
+      child: showScope && stream != null
+          ? OscilloscopeView(
+              pcm: stream,
+              size: size,
+              borderRadius: 16,
+              moduleMode: false,
+            )
+          : Hero(
+              tag: 'nazrin-cover',
+              child: CoverArtView(
+                bytes: coverBytes,
+                url: coverUrl,
+                previousBytes: previousCover,
+                previousUrl: previousCoverUrl,
+                size: size,
+                borderRadius: 16,
+                fallbackColor: AppTheme.missingCover,
+                formatBadge: (!isModule &&
+                        !hasCover &&
+                        !hasPrevious &&
+                        !settling)
+                    ? formatBadge
+                    : null,
+                allowPreviousBlur: !isModule,
+              ),
+            ),
+    );
+  }
+}
+
+class _MetaBlock extends StatelessWidget {
+  const _MetaBlock({
+    required this.settling,
+    required this.titleRaw,
+    required this.title,
+    required this.showArtistPlaceholder,
+    required this.artist,
+    required this.isModule,
+    required this.album,
+    required this.showAlbumPlaceholder,
+    required this.scheme,
+    this.large = false,
+  });
+
+  final bool settling;
+  final String titleRaw;
+  final String title;
+  final bool showArtistPlaceholder;
+  final String artist;
+  final bool isModule;
+  final String album;
+  final bool showAlbumPlaceholder;
+  final ColorScheme scheme;
+  final bool large;
+
+  @override
+  Widget build(BuildContext context) {
+    final titleStyle = large
+        ? Theme.of(context).textTheme.headlineMedium?.copyWith(
+              fontWeight: FontWeight.w800,
+              height: 1.1,
+            )
+        : Theme.of(context).textTheme.titleLarge?.copyWith(
+              fontWeight: FontWeight.w800,
+              height: 1.15,
+            );
+    final artistStyle = large
+        ? Theme.of(context).textTheme.titleMedium?.copyWith(
+              color: scheme.onSurfaceVariant,
+              fontWeight: FontWeight.w600,
+              height: 1.15,
+            )
+        : Theme.of(context).textTheme.titleSmall?.copyWith(
+              color: scheme.onSurfaceVariant,
+              fontWeight: FontWeight.w600,
+              height: 1.15,
+            );
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (settling && titleRaw.isEmpty)
+          MetaPlaceholder(widthFactor: 0.62, height: large ? 28 : 22)
+        else
+          OdometerMarquee(
+            text: title,
+            textAlign: TextAlign.start,
+            height: large ? 34 : 26,
+            style: titleStyle,
+          ),
+        SizedBox(height: large ? 10 : 6),
+        if (showArtistPlaceholder)
+          MetaPlaceholder(widthFactor: 0.42, height: large ? 20 : 16)
+        else if (artist.isNotEmpty || settling)
+          OdometerMarquee(
+            text: artist.isEmpty && settling ? ' ' : artist,
+            textAlign: TextAlign.start,
+            height: large ? 24 : 20,
+            style: artistStyle,
+          ),
+        if (!isModule &&
+            (album.isNotEmpty || showAlbumPlaceholder || settling)) ...[
+          SizedBox(height: large ? 6 : 2),
+          if (showAlbumPlaceholder)
+            const MetaPlaceholder(widthFactor: 0.32, height: 14)
+          else
+            OdometerMarquee(
+              text: album.isEmpty && settling ? ' ' : album,
+              textAlign: TextAlign.start,
+              height: large ? 20 : 18,
+              style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                    height: 1.15,
+                  ),
+            ),
+        ],
+      ],
+    );
+  }
+}
+
+class _ControlsBlock extends StatelessWidget {
+  const _ControlsBlock({
+    required this.format,
+    required this.player,
+    required this.playing,
+    required this.shuffle,
+    required this.loop,
+    required this.details,
+    required this.scheme,
+    required this.onOpenMenu,
+    required this.menuTooltip,
+    this.large = false,
+  });
+
+  final String Function(Duration) format;
+  final PlayerController player;
+  final bool playing;
+  final bool shuffle;
+  final Loop loop;
+  final String details;
+  final ColorScheme scheme;
+  final VoidCallback onOpenMenu;
+  final String menuTooltip;
+  final bool large;
+
+  @override
+  Widget build(BuildContext context) {
+    final skipSize = large ? 40.0 : 32.0;
+    final playPad = large ? 18.0 : 14.0;
+    final playIcon = large ? 36.0 : 30.0;
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _SeekBar(format: format),
+        SizedBox(height: large ? 10 : 4),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            IconButton(
+              onPressed: () async {
+                await HapticFeedback.selectionClick();
+                await player.toggleShuffle();
+              },
+              icon: Icon(
+                Icons.shuffle_rounded,
+                color: shuffle
+                    ? AppTheme.playerPrimarySoft
+                    : scheme.onSurface,
+              ),
+            ),
+            IconButton(
+              iconSize: skipSize,
+              onPressed: () async {
+                await HapticFeedback.lightImpact();
+                await player.previous();
+              },
+              icon: const Icon(Icons.skip_previous_rounded),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(
+                shape: const CircleBorder(),
+                padding: EdgeInsets.all(playPad),
+                backgroundColor: AppTheme.playerPrimary,
+                foregroundColor: Colors.white,
+              ),
+              onPressed: () async {
+                await HapticFeedback.mediumImpact();
+                await player.playPause();
+              },
+              child: Icon(
+                playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
+                size: playIcon,
+              ),
+            ),
+            IconButton(
+              iconSize: skipSize,
+              onPressed: () async {
+                await HapticFeedback.lightImpact();
+                await player.next();
+              },
+              icon: const Icon(Icons.skip_next_rounded),
+            ),
+            IconButton(
+              onPressed: () async {
+                await HapticFeedback.selectionClick();
+                await player.cycleLoop();
+              },
+              icon: Icon(
+                switch (loop) {
+                  Loop.file => Icons.repeat_one_rounded,
+                  Loop.playlist => Icons.repeat_rounded,
+                  Loop.off => Icons.repeat_rounded,
+                },
+                color: loop == Loop.off
+                    ? scheme.onSurface
+                    : AppTheme.playerPrimarySoft,
+              ),
+            ),
+          ],
+        ),
+        SizedBox(height: large ? 8 : 0),
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                details,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                      color: AppTheme.playerPrimarySoft,
+                      letterSpacing: 0.2,
+                    ),
+              ),
+            ),
+            IconButton(
+              tooltip: menuTooltip,
+              onPressed: onOpenMenu,
+              icon: const Icon(
+                Icons.menu_rounded,
+                color: AppTheme.playerPrimarySoft,
+              ),
+            ),
+          ],
+        ),
+      ],
     );
   }
 }
@@ -375,52 +678,62 @@ class _SeekBarState extends State<_SeekBar> {
   @override
   Widget build(BuildContext context) {
     final player = context.read<PlayerController>();
-    final position = context.select((PlayerController p) => p.position);
     final duration = context.select((PlayerController p) => p.duration);
-    // Module duration estimates are often short — keep max ≥ position so the
-    // thumb never sits at 100% while audio is still going.
-    final endMs = duration.inMilliseconds <= 0
-        ? math.max(position.inMilliseconds, 1)
-        : math.max(duration.inMilliseconds, position.inMilliseconds);
-    final maxMs = endMs < 1 ? 1.0 : endMs.toDouble();
-    final posMs = position.inMilliseconds.clamp(0, endMs);
-    final value = (_dragMs ?? posMs.toDouble()).clamp(0.0, maxMs);
+    // positionListenable — scrubber only, no PlayerController rebuild flood.
+    return ValueListenableBuilder<Duration>(
+      valueListenable: player.positionListenable,
+      builder: (context, position, _) {
+        final endMs = duration.inMilliseconds <= 0
+            ? math.max(position.inMilliseconds, 1)
+            : math.max(duration.inMilliseconds, position.inMilliseconds);
+        final maxMs = endMs < 1 ? 1.0 : endMs.toDouble();
+        final posMs = position.inMilliseconds.clamp(0, endMs);
+        final value = (_dragMs ?? posMs.toDouble()).clamp(0.0, maxMs);
 
-    return Column(
-      children: [
-        SliderTheme(
-          data: SliderTheme.of(context).copyWith(
-            activeTrackColor: AppTheme.playerPrimary,
-            inactiveTrackColor: AppTheme.playerPrimary.withValues(alpha: 0.22),
-            thumbColor: AppTheme.playerPrimarySoft,
-            overlayColor: AppTheme.playerPrimary.withValues(alpha: 0.16),
-          ),
-          child: Slider(
-            value: value,
-            max: maxMs,
-            onChanged: (next) {
-              setState(() => _dragMs = next);
-            },
-            onChangeEnd: (next) async {
-              final target = Duration(milliseconds: next.round());
-              setState(() => _dragMs = next);
-              await player.seek(target);
-              if (mounted) setState(() => _dragMs = null);
-            },
-          ),
-        ),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        return Column(
           children: [
-            Text(widget.format(Duration(milliseconds: value.round()))),
-            Text(
-              widget.format(
-                Duration(milliseconds: endMs),
+            SliderTheme(
+              data: SliderTheme.of(context).copyWith(
+                trackHeight: 3,
+                activeTrackColor: AppTheme.playerPrimary,
+                inactiveTrackColor:
+                    AppTheme.playerPrimary.withValues(alpha: 0.22),
+                thumbColor: AppTheme.playerPrimarySoft,
+                overlayColor: AppTheme.playerPrimary.withValues(alpha: 0.12),
+                thumbShape:
+                    const RoundSliderThumbShape(enabledThumbRadius: 6),
+              ),
+              child: Slider(
+                value: value,
+                max: maxMs,
+                onChanged: (next) => setState(() => _dragMs = next),
+                onChangeEnd: (next) async {
+                  final target = Duration(milliseconds: next.round());
+                  setState(() => _dragMs = next);
+                  await player.seek(target);
+                  if (mounted) setState(() => _dragMs = null);
+                },
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text(
+                    widget.format(Duration(milliseconds: value.round())),
+                    style: Theme.of(context).textTheme.labelSmall,
+                  ),
+                  Text(
+                    widget.format(Duration(milliseconds: endMs)),
+                    style: Theme.of(context).textTheme.labelSmall,
+                  ),
+                ],
               ),
             ),
           ],
-        ),
-      ],
+        );
+      },
     );
   }
 }

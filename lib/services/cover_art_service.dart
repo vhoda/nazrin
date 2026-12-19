@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
@@ -34,15 +35,21 @@ class CoverArtService {
   final Map<String, Uint8List?> _memory = {};
   final Map<String, Future<Uint8List?>> _inflight = {};
   final Map<String, DateTime> _nullUntil = {};
-  static const int _maxEdge = 512;
-  static const int _maxMemoryEntries = 64;
-  static const Duration _nullTtl = Duration(seconds: 45);
+  /// Soft cap only for FTP/SMB/local folder thumbs in lists (not HTTPS player).
+  static const int _maxEdge = 1024;
+  static const int _maxMemoryEntries = 12;
+  static const Duration _nullTtl = Duration(seconds: 20);
+  /// Cap parallel HTTPS cover fetches (browse + /cover) to avoid timeouts.
+  static const int _httpsCoverSlots = 3;
+  int _httpsCoverBusy = 0;
+  final List<void Function()> _httpsCoverWaiters = [];
 
   String _key(String serverId, String folderPath) => '$serverId::$folderPath';
 
   Future<Uint8List?> coverForTrack(TrackItem track) {
     // Modules never show folder art — UI uses format pill instead.
     if (needsWavTranscode(track.path)) return Future.value(null);
+    // HTTPS UI uses [urlForTrack] + Image.network; bytes only for media session.
     if (track.protocol == ServerProtocol.https) {
       return _loadHttpsTrackCover(track);
     }
@@ -54,6 +61,54 @@ class CoverArtService {
     );
   }
 
+  /// Public HTTPS cover URL — no download / disk cache. Prefer API cover_url.
+  Future<String?> urlForTrack(TrackItem track) async {
+    if (needsWavTranscode(track.path)) return null;
+    if (track.protocol != ServerProtocol.https) return null;
+    final explicit = track.coverUrl?.trim();
+    if (explicit != null && explicit.startsWith('https://')) return explicit;
+    try {
+      final server = await _servers.getServer(track.serverId);
+      if (server == null || !server.isHttps) return null;
+      return _https.publicCoverUrl(
+        server: server,
+        trackPathOrId: track.path,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// First public cover URL in a folder (browse metadata only).
+  Future<String?> urlForFolder({
+    required String serverId,
+    required String folderPath,
+    String? share,
+  }) async {
+    try {
+      final server = await _servers.getServer(serverId);
+      if (server == null || !server.isHttps) return null;
+      final password = await _servers.passwordFor(serverId);
+      final hit = await _firstHttpsCoverRef(
+        server: server,
+        password: password,
+        folderPath: folderPath,
+      );
+      if (hit == null) return null;
+      final explicit = hit.coverUrl?.trim();
+      if (explicit != null && explicit.startsWith('https://')) return explicit;
+      return _https.publicCoverUrl(
+        server: server,
+        trackPathOrId: hit.trackId,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Full-quality HTTPS bytes in memory only (player + media session).
+  /// No disk write, no downsample — UI uses these when minimized (Image.network
+  /// alone drops frames on Windows hide).
   Future<Uint8List?> _loadHttpsTrackCover(TrackItem track) async {
     final key = _key(track.serverId, 'track:${track.path}');
     if (_memory.containsKey(key)) {
@@ -67,33 +122,24 @@ class CoverArtService {
     final pending = _inflight[key];
     if (pending != null) return pending;
     final future = () async {
-      final cacheFile = await _cacheFile(key);
-      if (await cacheFile.exists() && await cacheFile.length() > 0) {
-        final cached = await cacheFile.readAsBytes();
-        _remember(key, cached);
-        return cached;
-      }
       final server = await _servers.getServer(track.serverId);
       if (server == null || !server.isHttps) {
         _rememberMiss(key);
         return null;
       }
       try {
-        final password = await _servers.passwordFor(track.serverId);
         final raw = await _https.fetchCoverBytes(
           server: server,
           trackPathOrId: track.path,
-          password: password,
+          coverUrl: track.coverUrl,
         );
         if (raw == null || raw.isEmpty) {
           _rememberMiss(key);
           return null;
         }
-        final slim = await _downsample(Uint8List.fromList(raw));
-        await cacheFile.parent.create(recursive: true);
-        await cacheFile.writeAsBytes(slim, flush: true);
-        _remember(key, slim);
-        return slim;
+        final bytes = Uint8List.fromList(raw);
+        _remember(key, bytes);
+        return bytes;
       } catch (_) {
         _rememberMiss(key);
         return null;
@@ -146,6 +192,23 @@ class CoverArtService {
     }
   }
 
+  /// Evict cover RAM that is not for the current/next playhead (long queues).
+  Future<void> trimToRecent({
+    required String serverId,
+    required Set<String> keepPaths,
+  }) async {
+    final keep = <String>{
+      for (final path in keepPaths) _key(serverId, 'track:$path'),
+      for (final path in keepPaths)
+        _key(serverId, parentRemotePath(path)),
+    };
+    final drop = _memory.keys.where((k) => !keep.contains(k)).toList();
+    for (final key in drop) {
+      _memory.remove(key);
+      _nullUntil.remove(key);
+    }
+  }
+
   /// Clears memory + on-disk cover cache (voluntary from Settings).
   Future<void> clearAll() async {
     _memory.clear();
@@ -185,6 +248,17 @@ class CoverArtService {
       return null;
     }
     final password = await _servers.passwordFor(serverId);
+
+    // HTTPS: no folder.jpg — pull cover from the first track in the folder.
+    if (server.protocol == ServerProtocol.https) {
+      return _loadHttpsFolderCover(
+        key: key,
+        server: server,
+        folderPath: folderPath,
+        password: password,
+      );
+    }
+
     final dir = await getTemporaryDirectory();
     final scratch = Directory(p.join(dir.path, 'nazrin_cover_scratch'));
     await scratch.create(recursive: true);
@@ -235,9 +309,6 @@ class CoverArtService {
             if (!await source.exists()) continue;
             await source.copy(local.path);
           }
-        } else if (server.protocol == ServerProtocol.https) {
-          // Folder browse covers are track-scoped on HTTPS; skip name probes.
-          break;
         } else if (server.protocol == ServerProtocol.smb) {
           final shareName = share ?? server.share;
           if (shareName == null || shareName.isEmpty) continue;
@@ -277,6 +348,112 @@ class CoverArtService {
     }
 
     _rememberMiss(key);
+    return null;
+  }
+
+  Future<void> _acquireHttpsCoverSlot() async {
+    if (_httpsCoverBusy < _httpsCoverSlots) {
+      _httpsCoverBusy++;
+      return;
+    }
+    final done = Completer<void>();
+    _httpsCoverWaiters.add(done.complete);
+    await done.future;
+    // Slot transferred from a releaser — already counted in _httpsCoverBusy.
+  }
+
+  void _releaseHttpsCoverSlot() {
+    if (_httpsCoverWaiters.isNotEmpty) {
+      // Hand the slot to the next waiter (busy count unchanged).
+      _httpsCoverWaiters.removeAt(0)();
+      return;
+    }
+    _httpsCoverBusy = (_httpsCoverBusy - 1).clamp(0, _httpsCoverSlots);
+  }
+
+  /// HTTPS libraries: public cover_url / /v1/public/covers/{id}.
+  Future<Uint8List?> _loadHttpsFolderCover({
+    required String key,
+    required ServerConfig server,
+    required String folderPath,
+    required String password,
+  }) async {
+    await _acquireHttpsCoverSlot();
+    try {
+      final hit = await _firstHttpsCoverRef(
+        server: server,
+        password: password,
+        folderPath: folderPath,
+      );
+      if (hit == null) {
+        _rememberMiss(key);
+        return null;
+      }
+      final raw = await _https.fetchCoverBytes(
+        server: server,
+        trackPathOrId: hit.trackId,
+        coverUrl: hit.coverUrl,
+      );
+      if (raw == null || raw.isEmpty) {
+        _rememberMiss(key);
+        return null;
+      }
+      final bytes = Uint8List.fromList(raw);
+      _remember(key, bytes);
+      final trackKey = _key(server.id, 'track:${hit.trackId}');
+      _remember(trackKey, bytes);
+      return bytes;
+    } catch (_) {
+      // Network blip — don't poison cache for long; short miss only.
+      _rememberMiss(key);
+      return null;
+    } finally {
+      _releaseHttpsCoverSlot();
+    }
+  }
+
+  Future<({String trackId, String? coverUrl})?> _firstHttpsCoverRef({
+    required ServerConfig server,
+    required String password,
+    required String folderPath,
+  }) async {
+    final entries = await _https.listDirectory(
+      server: server,
+      password: password,
+      path: folderPath,
+    );
+    // Folder-level cover_url from browse when present.
+    for (final e in entries) {
+      final url = e.coverUrl;
+      if (url != null && url.startsWith('https://')) {
+        return (trackId: e.path, coverUrl: url);
+      }
+    }
+    for (final e in entries) {
+      if (e.isAudio) {
+        return (trackId: e.path, coverUrl: e.coverUrl);
+      }
+    }
+    // Parent folder of albums: peek first child album for a track.
+    for (final dir in entries.where((e) => e.isDirectory)) {
+      try {
+        final kids = await _https.listDirectory(
+          server: server,
+          password: password,
+          path: dir.path,
+        );
+        for (final e in kids) {
+          if (e.coverUrl != null && e.coverUrl!.startsWith('https://')) {
+            return (trackId: e.path, coverUrl: e.coverUrl);
+          }
+        }
+        for (final e in kids) {
+          if (e.isAudio) {
+            return (trackId: e.path, coverUrl: e.coverUrl);
+          }
+        }
+      } catch (_) {}
+    }
     return null;
   }
 

@@ -1,8 +1,10 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
 import '../theme/app_theme.dart';
 
-/// Animated equalizer bars for the currently playing queue row.
+/// Equalizer bars for the playing queue row — capped at ~10 fps.
 class PlayingIndicator extends StatefulWidget {
   const PlayingIndicator({
     super.key,
@@ -17,22 +19,22 @@ class PlayingIndicator extends StatefulWidget {
   State<PlayingIndicator> createState() => _PlayingIndicatorState();
 }
 
-class _PlayingIndicatorState extends State<PlayingIndicator>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _controller;
+class _PlayingIndicatorState extends State<PlayingIndicator> {
+  Timer? _tick;
+  double _phase = 0;
 
   @override
   void initState() {
     super.initState();
-    _controller = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 900),
-    )..repeat();
+    _tick = Timer.periodic(const Duration(milliseconds: 100), (_) {
+      if (!mounted) return;
+      setState(() => _phase = (_phase + 0.12) % 1.0);
+    });
   }
 
   @override
   void dispose() {
-    _controller.dispose();
+    _tick?.cancel();
     super.dispose();
   }
 
@@ -41,25 +43,20 @@ class _PlayingIndicatorState extends State<PlayingIndicator>
     return SizedBox(
       width: widget.size,
       height: widget.size,
-      child: AnimatedBuilder(
-        animation: _controller,
-        builder: (context, _) {
-          return Row(
-            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-            crossAxisAlignment: CrossAxisAlignment.end,
-            children: [
-              _bar(0.0),
-              _bar(0.33),
-              _bar(0.66),
-            ],
-          );
-        },
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          _bar(0.0),
+          _bar(0.33),
+          _bar(0.66),
+        ],
       ),
     );
   }
 
   Widget _bar(double phase) {
-    final t = (_controller.value + phase) % 1.0;
+    final t = (_phase + phase) % 1.0;
     final wave = (1 - (2 * (t - 0.5)).abs());
     final height = widget.size * (0.28 + 0.72 * wave);
     return Container(

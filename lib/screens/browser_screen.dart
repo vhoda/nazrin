@@ -1,6 +1,7 @@
 import 'dart:async';
-import 'dart:typed_data';
+import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 import 'package:uuid/uuid.dart';
@@ -11,13 +12,18 @@ import '../models/server_config.dart';
 import '../models/track_item.dart';
 import '../services/audio_extensions.dart';
 import '../services/cover_art_service.dart';
+import '../services/library_play_all_service.dart';
 import '../services/player_controller.dart';
+import '../services/track_duration_service.dart';
 import '../state/app_state.dart';
 import '../theme/app_theme.dart';
+import '../widgets/album_folder_header.dart';
 import '../widgets/alphabet_index_bar.dart';
 import '../widgets/app_page_route.dart';
 import '../widgets/cover_placeholder.dart';
+import '../widgets/folder_cover_leading.dart';
 import '../widgets/inset_group.dart';
+import '../widgets/play_all_mode_sheet.dart';
 import '../widgets/top_toast.dart';
 
 class BrowserScreen extends StatefulWidget {
@@ -45,10 +51,18 @@ class _BrowserScreenState extends State<BrowserScreen> {
   bool _loading = true;
   String? _error;
   Uint8List? _folderCover;
+  String? _folderCoverUrl;
   bool _coverLoading = false;
   bool _didInitialScroll = false;
+  bool _buildingPlayAll = false;
+  final Map<String, int> _durations = {};
+  int _totalDurationMs = 0;
+  bool _durationsLoading = false;
 
   String? get _share => widget.share ?? widget.server.share;
+
+  bool get _hasAudio => _entries.any((e) => e.isAudio);
+  bool get _hasDirectories => _entries.any((e) => e.isDirectory);
 
   @override
   void initState() {
@@ -83,6 +97,9 @@ class _BrowserScreenState extends State<BrowserScreen> {
       _loading = true;
       _error = null;
       _folderCover = null;
+      _folderCoverUrl = null;
+      _durations.clear();
+      _totalDurationMs = 0;
     });
     try {
       final state = context.read<AppState>();
@@ -121,16 +138,37 @@ class _BrowserScreenState extends State<BrowserScreen> {
           path: widget.path,
         );
       }
+      // Seed known HTTPS durations.
+      for (final e in _entries) {
+        if (e.isAudio && e.durationMs != null && e.durationMs! > 0) {
+          _durations[e.path] = e.durationMs!;
+        }
+      }
+      _recomputeTotalDuration();
     } catch (error) {
       _error = '$error';
     } finally {
       if (mounted) {
         setState(() => _loading = false);
-        // Covers after the list is visible — force refresh so stale misses retry.
-        unawaited(_loadFolderCover());
+        // Only load cover inside album folders (track list). Parent dirs keep icons.
+        if (_hasAudio) unawaited(_loadFolderCover());
+        unawaited(_probeDurations());
       }
     }
   }
+
+  void _recomputeTotalDuration() {
+    var sum = 0;
+    for (final e in _entries.where((e) => e.isAudio)) {
+      final ms = _durations[e.path] ?? e.durationMs;
+      if (ms != null && ms > 0) sum += ms;
+    }
+    _totalDurationMs = sum;
+  }
+
+  bool get _isDesktop =>
+      !kIsWeb &&
+      (Platform.isWindows || Platform.isLinux || Platform.isMacOS);
 
   Future<void> _loadFolderCover() async {
     if (widget.server.isSmb &&
@@ -138,26 +176,98 @@ class _BrowserScreenState extends State<BrowserScreen> {
         (_share == null || _share!.isEmpty)) {
       return;
     }
-    if (_entries.every((e) => e.isDirectory)) return;
+    // Album folders (audio/cover) or HTTPS trees (public /v1/public/covers).
+    if (!_hasAudio &&
+        !_entries.any((e) => e.isCover) &&
+        !(widget.server.isHttps && _hasDirectories)) {
+      return;
+    }
     setState(() => _coverLoading = true);
     try {
-      CoverArtService.instance.invalidateMisses();
+      final folderPath = widget.server.isLocal && widget.path.isEmpty
+          ? widget.server.localRootPath
+          : widget.path;
+
+      // HTTPS: use public cover URL directly — no download/save.
+      if (widget.server.isHttps) {
+        String? url;
+        for (final e in _entries) {
+          final u = e.coverUrl?.trim();
+          if (u != null && u.startsWith('https://')) {
+            url = u;
+            break;
+          }
+        }
+        url ??= await CoverArtService.instance.urlForFolder(
+          serverId: widget.server.id,
+          folderPath: folderPath,
+          share: _share,
+        );
+        if (!mounted) return;
+        setState(() {
+          _folderCoverUrl = url;
+          _folderCover = null;
+          _coverLoading = false;
+        });
+        return;
+      }
+
       final bytes = await CoverArtService.instance.coverForFolder(
         serverId: widget.server.id,
-        folderPath: widget.server.isLocal && widget.path.isEmpty
-            ? widget.server.localRootPath
-            : widget.path,
+        folderPath: folderPath,
         share: _share,
-        force: true,
       );
       if (!mounted) return;
       setState(() {
         _folderCover = bytes;
+        _folderCoverUrl = null;
         _coverLoading = false;
       });
     } catch (_) {
       if (!mounted) return;
       setState(() => _coverLoading = false);
+    }
+  }
+
+  Future<void> _probeDurations() async {
+    final audios = _entries.where((e) => e.isAudio).toList();
+    if (audios.isEmpty) return;
+    // HTTPS / API: use listed duration_ms only — never download for probe.
+    if (widget.server.isHttps) {
+      for (final e in audios) {
+        final ms = e.durationMs;
+        if (ms != null && ms > 0) _durations[e.path] = ms;
+      }
+      _recomputeTotalDuration();
+      if (mounted) setState(() {});
+      return;
+    }
+    if (audios.every((e) => (e.durationMs ?? 0) > 0)) {
+      _recomputeTotalDuration();
+      if (mounted) setState(() {});
+      return;
+    }
+    // Cap probe work: first 24 tracks, low concurrency (RAM/CPU).
+    final sample = audios.take(24).toList();
+    setState(() => _durationsLoading = true);
+    try {
+      await TrackDurationService.instance.probeMany(
+        server: widget.server,
+        entries: sample,
+        share: _share,
+        onEach: (path, ms) {
+          if (!mounted) return;
+          if (ms != null && ms > 0) {
+            setState(() {
+              _durations[path] = ms;
+              _recomputeTotalDuration();
+            });
+          }
+        },
+      );
+    } catch (_) {
+    } finally {
+      if (mounted) setState(() => _durationsLoading = false);
     }
   }
 
@@ -200,7 +310,6 @@ class _BrowserScreenState extends State<BrowserScreen> {
           id: _uuid.v4(),
           serverId: widget.server.id,
           protocol: widget.server.protocol,
-          // Prefer cloud/API metadata; fall back to filename parse.
           title: (apiTitle != null && apiTitle.isNotEmpty)
               ? apiTitle
               : parsed.title,
@@ -214,6 +323,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
           album: (apiAlbum != null && apiAlbum.isNotEmpty)
               ? apiAlbum
               : folderLabel,
+          coverUrl: audio.coverUrl,
         ),
       );
     }
@@ -236,7 +346,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
     }
   }
 
-  Future<void> _playAll() async {
+  Future<void> _playAllFolder() async {
     final s = AppStrings.of(context);
     final tracks = _tracksInFolder();
     if (tracks.isEmpty) {
@@ -257,22 +367,133 @@ class _BrowserScreenState extends State<BrowserScreen> {
     }
   }
 
+  Future<void> _playAllDeep() async {
+    final s = AppStrings.of(context);
+    if (_buildingPlayAll) return;
+    final mode = await showPlayAllModeSheet(context);
+    if (!mounted || mode == null) return;
+    setState(() => _buildingPlayAll = true);
+    var lastShown = 0;
+    if (_isDesktop) {
+      TopToast.showProgress(context, message: s.buildingPlayAllCount(0));
+    } else {
+      TopToast.show(context, message: s.buildingPlayAll, isError: false);
+    }
+    try {
+      final state = context.read<AppState>();
+      final tracks = await LibraryPlayAllService(state).collect(
+        server: widget.server,
+        share: _share,
+        path: widget.path,
+        onProgress: _isDesktop
+            ? (count) {
+                if (count == 1 || count - lastShown >= 5) {
+                  lastShown = count;
+                  TopToast.update(s.buildingPlayAllCount(count));
+                }
+              }
+            : null,
+      );
+      if (!mounted) return;
+      if (tracks.isEmpty) {
+        TopToast.show(context, message: s.noAudioInFolder, isError: false);
+        return;
+      }
+      if (_isDesktop) {
+        TopToast.update(s.buildingPlayAllCount(tracks.length));
+      }
+      await context.read<PlayerController>().playTracks(
+            tracks,
+            startIndex: 0,
+            shuffleEnabled: mode == PlayAllMode.shuffleAll,
+          );
+      TopToast.hide();
+    } catch (error) {
+      if (mounted) {
+        TopToast.show(context, message: '$error');
+      }
+    } finally {
+      if (mounted) setState(() => _buildingPlayAll = false);
+      if (_isDesktop) TopToast.hide();
+    }
+  }
+
+  String _albumTitle(AppStrings s) {
+    final fromMeta = _entries
+        .where((e) => e.isAudio)
+        .map((e) => e.album?.trim())
+        .whereType<String>()
+        .where((v) => v.isNotEmpty);
+    final common = _commonValue(fromMeta);
+    if (common != null) return common;
+    final name = fileNameOf(widget.path);
+    if (name.isNotEmpty) return name;
+    return widget.server.name;
+  }
+
+  String _albumArtist(AppStrings s) {
+    final fromMeta = _entries
+        .where((e) => e.isAudio)
+        .map((e) => e.artist?.trim())
+        .whereType<String>()
+        .where((v) => v.isNotEmpty);
+    final commonMeta = _commonValue(fromMeta);
+    if (commonMeta != null) return commonMeta;
+
+    final fromNames = _entries
+        .where((e) => e.isAudio)
+        .map((e) => parseTrackName(e.name).artist?.trim())
+        .whereType<String>()
+        .where((v) => v.isNotEmpty);
+    final commonName = _commonValue(fromNames);
+    if (commonName != null) return commonName;
+    return s.unknownArtist;
+  }
+
+  String? _commonValue(Iterable<String> values) {
+    String? first;
+    for (final v in values) {
+      if (first == null) {
+        first = v;
+      } else if (first.toLowerCase() != v.toLowerCase()) {
+        return null;
+      }
+    }
+    return first;
+  }
+
+  String _formatTotalDuration(AppStrings s) {
+    if (_totalDurationMs <= 0) {
+      return _durationsLoading ? s.calculatingDuration : '';
+    }
+    final total = Duration(milliseconds: _totalDurationMs);
+    final hours = total.inHours;
+    final minutes = total.inMinutes.remainder(60);
+    final seconds = total.inSeconds.remainder(60);
+    if (hours > 0) {
+      return s.durationHoursMinutes(hours, minutes);
+    }
+    if (minutes > 0) {
+      return s.durationMinutesSeconds(minutes, seconds);
+    }
+    return s.durationSeconds(seconds);
+  }
+
   @override
   Widget build(BuildContext context) {
     final s = AppStrings.of(context);
-    final player = context.watch<PlayerController>();
-    final playingPath = player.current?.path ?? player.lastPlayed?.path;
-    final playingServer = player.current?.serverId ?? player.lastPlayed?.serverId;
-    final highlightPath =
-        playingServer == widget.server.id ? playingPath : null;
+    // select — never watch: position ticks used to rebuild every tile/cover.
+    final highlightPath = context.select((PlayerController p) {
+      final t = p.current ?? p.lastPlayed;
+      if (t == null || t.serverId != widget.server.id) return null;
+      return t.path;
+    });
     if (!_loading && _error == null && highlightPath != null) {
       _scrollOnceToPlaying(highlightPath);
     }
 
     final title = widget.server.isLocal
-        ? (widget.path.isEmpty
-            ? widget.server.name
-            : fileNameOf(widget.path))
+        ? (widget.path.isEmpty ? widget.server.name : fileNameOf(widget.path))
         : widget.server.isSmb && (_share == null || _share!.isEmpty)
             ? s.shares
             : (widget.path.isEmpty
@@ -283,7 +504,7 @@ class _BrowserScreenState extends State<BrowserScreen> {
       appBar: AppBar(
         title: Text(title),
         actions: [
-          if (_coverLoading)
+          if (_coverLoading || _buildingPlayAll || _durationsLoading)
             const Padding(
               padding: EdgeInsets.only(right: 8),
               child: Center(
@@ -326,6 +547,15 @@ class _BrowserScreenState extends State<BrowserScreen> {
                       child: ListView(
                         controller: _scroll,
                         children: [
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+                            child: FilledButton.tonalIcon(
+                              onPressed:
+                                  _buildingPlayAll ? null : _playAllDeep,
+                              icon: const Icon(Icons.playlist_play_rounded),
+                              label: Text(s.playEverything),
+                            ),
+                          ),
                           InsetGroup(
                             children: [
                               for (final share in _shares)
@@ -345,7 +575,6 @@ class _BrowserScreenState extends State<BrowserScreen> {
   }
 
   Widget _buildEntriesBody(AppStrings s, String? highlightPath) {
-    // A–Z rail for folder-heavy or long directory listings.
     final dirCount = _entries.where((e) => e.isDirectory).length;
     final showAlpha = dirCount >= 6 || _entries.length >= 12;
     final letterIndex = <String, int>{};
@@ -362,6 +591,9 @@ class _BrowserScreenState extends State<BrowserScreen> {
         if (letterIndex.containsKey(L)) L,
     ];
 
+    final showAlbumHeader = _hasAudio;
+    final showDeepPlayAll = _hasDirectories;
+
     return Row(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
@@ -374,17 +606,29 @@ class _BrowserScreenState extends State<BrowserScreen> {
               padding: const EdgeInsets.only(bottom: 100),
               itemCount: _entries.isEmpty ? 0 : 1,
               itemBuilder: (context, _) {
-                final hasAudio = _entries.any((e) => e.isAudio);
                 return Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
-                    if (hasAudio)
+                    if (showAlbumHeader)
+                      AlbumFolderHeader(
+                        coverBytes: _folderCover,
+                        coverUrl: _folderCoverUrl,
+                        coverLoading: _coverLoading,
+                        albumTitle: _albumTitle(s),
+                        artist: _albumArtist(s),
+                        trackCountLabel: s.trackCount(
+                          _entries.where((e) => e.isAudio).length,
+                        ),
+                        totalDurationLabel: _formatTotalDuration(s),
+                        onPlayAll: _playAllFolder,
+                      )
+                    else if (showDeepPlayAll)
                       Padding(
                         padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
                         child: FilledButton.tonalIcon(
-                          onPressed: _playAll,
+                          onPressed: _buildingPlayAll ? null : _playAllDeep,
                           icon: const Icon(Icons.playlist_play_rounded),
-                          label: Text(s.playAll),
+                          label: Text(s.playEverything),
                         ),
                       ),
                     InsetGroup(
@@ -411,13 +655,27 @@ class _BrowserScreenState extends State<BrowserScreen> {
                                     .withValues(alpha: 0.85)
                                 : null,
                             leading: entry.isDirectory
-                                ? const Icon(Icons.folder_rounded)
+                                ? FolderCoverLeading(
+                                    serverId: widget.server.id,
+                                    folderPath: entry.path,
+                                    share: _share,
+                                    protocol: widget.server.protocol,
+                                    coverUrl: entry.coverUrl,
+                                  )
                                 : CoverArtView(
                                     bytes: _folderCover,
+                                    url: entry.coverUrl?.startsWith('https://') ==
+                                            true
+                                        ? entry.coverUrl
+                                        : _folderCoverUrl,
                                     size: 44,
                                     borderRadius: 10,
                                     fallbackColor: AppTheme.missingCover,
-                                    formatBadge: _folderCover == null
+                                    formatBadge: (_folderCover == null &&
+                                            _folderCoverUrl == null &&
+                                            (entry.coverUrl == null ||
+                                                !entry.coverUrl!
+                                                    .startsWith('https://')))
                                         ? '.${extensionOf(entry.name)}'
                                         : null,
                                   ),
@@ -463,14 +721,25 @@ class _BrowserScreenState extends State<BrowserScreen> {
       return entry.name;
     }
     final parsed = parseTrackName(entry.name);
+    final ms = _durations[entry.path] ?? entry.durationMs;
+    final dur = ms != null && ms > 0 ? _formatTrackDuration(ms) : null;
     if (parsed.artist != null && parsed.artist!.isNotEmpty) {
+      if (dur != null) return '${parsed.artist} · $dur';
       return '${parsed.artist} · ${_sizeLabel(entry.size)}';
     }
     final folder = fileNameOf(widget.path);
     if (folder.isNotEmpty) {
+      if (dur != null) return '$folder · $dur';
       return '$folder · ${_sizeLabel(entry.size)}';
     }
-    return _sizeLabel(entry.size);
+    return dur ?? _sizeLabel(entry.size);
+  }
+
+  String _formatTrackDuration(int ms) {
+    final total = Duration(milliseconds: ms);
+    final minutes = total.inMinutes;
+    final seconds = total.inSeconds.remainder(60).toString().padLeft(2, '0');
+    return '$minutes:$seconds';
   }
 
   String _sizeLabel(int size) {

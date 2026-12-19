@@ -1,5 +1,4 @@
 import 'dart:typed_data';
-import 'dart:ui';
 
 import 'package:material_ui/material_ui.dart';
 
@@ -10,6 +9,8 @@ class CoverArtView extends StatelessWidget {
     super.key,
     this.bytes,
     this.previousBytes,
+    this.url,
+    this.previousUrl,
     this.size = 56,
     this.borderRadius = 14,
     this.fallbackColor = AppTheme.missingCover,
@@ -19,6 +20,9 @@ class CoverArtView extends StatelessWidget {
 
   final List<int>? bytes;
   final List<int>? previousBytes;
+  /// HTTPS public cover — used when bytes are not yet available.
+  final String? url;
+  final String? previousUrl;
   final double size;
   final double borderRadius;
   final Color fallbackColor;
@@ -32,18 +36,28 @@ class CoverArtView extends StatelessWidget {
       return source is Uint8List ? source : Uint8List.fromList(source);
     }
 
-    final current = asBytes(bytes);
-    final previous = allowPreviousBlur ? asBytes(previousBytes) : null;
-    final showBadge = current == null &&
-        previous == null &&
+    final currentBytes = asBytes(bytes);
+    final previousBytesDecoded =
+        allowPreviousBlur ? asBytes(previousBytes) : null;
+    final currentUrl = _validUrl(url);
+    final previousUrlValid =
+        allowPreviousBlur ? _validUrl(previousUrl) : null;
+    // Prefer memory bytes (survive minimize) over Image.network.
+    final hasCurrent = currentBytes != null || currentUrl != null;
+    final hasPrevious =
+        previousBytesDecoded != null || previousUrlValid != null;
+    final showBadge = !hasCurrent &&
+        !hasPrevious &&
         (formatBadge != null && formatBadge!.trim().isNotEmpty);
     final badge = _normalizeBadge(formatBadge);
-    final showBlur = previous != null;
-    final waiting = showBlur && current == null;
+    final showBlur = hasPrevious;
+    final waiting = showBlur && !hasCurrent;
     final noteSize = (size * 0.28).clamp(18.0, 96.0);
     final pad = (size * 0.06).clamp(6.0, 16.0);
-    final blurSigma = size > 120 ? 16.0 : 9.0;
-    final cacheW = size > 120 ? 512 : 128;
+    // Full fidelity for player/album art. Tiny list thumbs only: decode at
+    // physical pixels so we don't hold 3000×3000 bitmaps for a 44px tile.
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    final int? decodeW = size >= 120 ? null : (size * dpr).round().clamp(64, 256);
 
     return RepaintBoundary(
       child: Material(
@@ -60,72 +74,38 @@ class CoverArtView extends StatelessWidget {
               const ColoredBox(color: AppTheme.missingCover),
               if (fallbackColor != AppTheme.missingCover)
                 ColoredBox(color: fallbackColor),
-              // Blurred previous: full while waiting, fades out as new art arrives.
-              if (showBlur)
-                AnimatedOpacity(
-                  opacity: waiting ? 1 : 0,
-                  duration: const Duration(milliseconds: 520),
-                  curve: Curves.easeInOutCubic,
-                  child: Stack(
-                    fit: StackFit.expand,
-                    children: [
-                      ImageFiltered(
-                        imageFilter: ImageFilter.blur(
-                          sigmaX: blurSigma,
-                          sigmaY: blurSigma,
-                          tileMode: TileMode.decal,
-                        ),
-                        child: Image.memory(
-                          previous,
-                          fit: BoxFit.cover,
-                          width: size,
-                          height: size,
-                          gaplessPlayback: true,
-                          filterQuality: FilterQuality.low,
-                          cacheWidth: size > 120 ? 256 : 96,
-                        ),
-                      ),
-                      ColoredBox(color: Colors.black.withValues(alpha: 0.28)),
-                    ],
-                  ),
+              if (showBlur && waiting)
+                _coverImage(
+                  url: previousBytesDecoded == null ? previousUrlValid : null,
+                  bytes: previousBytesDecoded,
+                  size: size,
+                  cacheW: decodeW,
                 ),
-              // New cover fades / scales in over the blur.
               AnimatedSwitcher(
-                duration: const Duration(milliseconds: 520),
-                switchInCurve: Curves.easeOutCubic,
-                switchOutCurve: Curves.easeInCubic,
-                transitionBuilder: (child, animation) {
-                  final curved = CurvedAnimation(
-                    parent: animation,
-                    curve: Curves.easeOutCubic,
-                    reverseCurve: Curves.easeInCubic,
-                  );
-                  return FadeTransition(
-                    opacity: curved,
-                    child: ScaleTransition(
-                      scale: Tween<double>(begin: 1.03, end: 1).animate(curved),
-                      child: child,
-                    ),
-                  );
-                },
-                child: current != null
-                    ? Image.memory(
-                        current,
-                        key: ValueKey<int>(
-                          Object.hash(current.length, current.hashCode),
+                duration: const Duration(milliseconds: 180),
+                switchInCurve: Curves.easeOut,
+                switchOutCurve: Curves.easeIn,
+                child: hasCurrent
+                    ? _coverImage(
+                        key: ValueKey<Object>(
+                          currentBytes != null
+                              ? Object.hash(
+                                  currentBytes.length,
+                                  currentBytes.hashCode,
+                                )
+                              : currentUrl!,
                         ),
-                        fit: BoxFit.cover,
-                        width: size,
-                        height: size,
-                        gaplessPlayback: true,
-                        filterQuality: FilterQuality.medium,
-                        cacheWidth: cacheW,
+                        // Bytes first — durable across Windows minimize.
+                        url: currentBytes == null ? currentUrl : null,
+                        bytes: currentBytes,
+                        size: size,
+                        cacheW: decodeW,
                       )
                     : SizedBox.expand(
                         key: ValueKey(waiting ? 'blur-wait' : 'empty'),
                       ),
               ),
-              if (!showBlur && current == null)
+              if (!showBlur && !hasCurrent)
                 Center(
                   child: Icon(
                     Icons.music_note_rounded,
@@ -143,6 +123,45 @@ class CoverArtView extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+
+  static String? _validUrl(String? raw) {
+    final v = raw?.trim();
+    if (v == null || v.isEmpty) return null;
+    if (!v.startsWith('https://') && !v.startsWith('http://')) return null;
+    return v;
+  }
+
+  static Widget _coverImage({
+    Key? key,
+    String? url,
+    Uint8List? bytes,
+    required double size,
+    required int? cacheW,
+  }) {
+    if (bytes != null) {
+      return Image.memory(
+        bytes,
+        key: key,
+        fit: BoxFit.cover,
+        width: size,
+        height: size,
+        gaplessPlayback: true,
+        filterQuality: FilterQuality.high,
+        cacheWidth: cacheW,
+      );
+    }
+    return Image.network(
+      url!,
+      key: key,
+      fit: BoxFit.cover,
+      width: size,
+      height: size,
+      gaplessPlayback: true,
+      filterQuality: FilterQuality.high,
+      cacheWidth: cacheW,
+      errorBuilder: (context, error, stackTrace) => const SizedBox.expand(),
     );
   }
 

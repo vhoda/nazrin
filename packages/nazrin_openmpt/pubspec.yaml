@@ -1,0 +1,18 @@
+name: nazrin_openmpt
+description: Vendored libopenmpt for Nazrin iOS so the tracker engine is linked into Runner.
+publish_to: 'none'
+version: 1.0.0
+
+environment:
+  sdk: ^3.14.0
+  flutter: '>=3.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+flutter:
+  plugin:
+    platforms:
+      ios:
+        pluginClass: NazrinOpenmptPlugin

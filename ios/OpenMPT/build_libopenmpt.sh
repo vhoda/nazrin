@@ -104,3 +104,15 @@ fi
 SIZE="$(wc -c < "${OUT_DIR}/libopenmpt.a" | tr -d ' ')"
 echo "Built ${OUT_DIR}/libopenmpt.a (${SIZE} bytes)"
 lipo -info "${OUT_DIR}/libopenmpt.a" || true
+
+# xcross stages local plugins into its cache, so the sources must live inside
+# the plugin tree rather than being referenced from ios/OpenMPT.
+PLUGIN_SRC="$ROOT/../../packages/nazrin_openmpt/ios/nazrin_openmpt/Vendor/src"
+rm -rf "$PLUGIN_SRC"
+mkdir -p "$PLUGIN_SRC"
+for dir in common sounddsp soundlib libopenmpt src build; do
+  if [[ -d "$SRC_DIR/$dir" ]]; then
+    cp -R "$SRC_DIR/$dir" "$PLUGIN_SRC/"
+  fi
+done
+echo "Vendored libopenmpt sources into ${PLUGIN_SRC}"

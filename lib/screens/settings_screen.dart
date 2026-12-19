@@ -2,6 +2,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../l10n/app_strings.dart';
+import '../services/discord_presence_settings.dart';
+import '../services/discord_rich_presence.dart';
 import '../services/module_settings.dart';
 import '../services/player_controller.dart';
 import '../state/app_state.dart';
@@ -51,6 +53,9 @@ class SettingsScreen extends StatelessWidget {
         ContenedorStorage(s: s, state: state, player: player),
         SliverToBoxAdapter(child: _SectionLabel(s.settingsLibrary)),
         ContenedorLibrary(s: s, state: state, player: player),
+        if (DiscordRichPresence.instance.isSupported) ...[
+          ContenedorDiscord(s: s),
+        ],
         SliverToBoxAdapter(child: _SectionLabel(s.settingsAbout)),
         SliverToBoxAdapter(
           child: InsetGroup(
@@ -365,7 +370,7 @@ class ContenedorLibrary extends StatelessWidget {
                 message: s.areYouSure,
               );
               if (!ok || !context.mounted) return;
-              await player.refreshCovers();
+              await player.refreshCovers(force: true);
               if (context.mounted) {
                 TopToast.show(
                   context,
@@ -392,6 +397,190 @@ class ContenedorLibrary extends StatelessWidget {
         ],
       ),
     );
+  }
+}
+
+class ContenedorDiscord extends StatelessWidget {
+  const ContenedorDiscord({super.key, required this.s});
+
+  final AppStrings s;
+
+  @override
+  Widget build(BuildContext context) {
+    // ignore: discarded_futures
+    DiscordPresenceSettings.instance.ensureLoaded();
+    return SliverToBoxAdapter(
+      child: ListenableBuilder(
+        listenable: DiscordPresenceSettings.instance,
+        builder: (context, _) {
+          final discord = DiscordPresenceSettings.instance;
+          final idLabel = discord.hasApplicationId
+              ? discord.applicationId
+              : s.discordApplicationIdHint;
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _SectionLabel(s.settingsIntegrations),
+              InsetGroup(
+                children: [
+                  InsetTile(
+                    title: s.discordRichPresence,
+                    subtitle:
+                        '${s.discordRichPresenceHint}\n${discord.enabled ? s.discordEnabled : s.discordDisabled}',
+                    leading: const Icon(Icons.headset_mic_rounded),
+                    trailing: Switch(
+                      value: discord.enabled,
+                      onChanged: (value) async {
+                        if (value && !discord.hasApplicationId) {
+                          TopToast.show(
+                            context,
+                            message: s.discordNeedAppId,
+                            isError: false,
+                          );
+                          await _editApplicationId(context, discord);
+                          if (!discord.hasApplicationId) return;
+                        }
+                        await discord.setEnabled(value);
+                        if (context.mounted) {
+                          TopToast.show(
+                            context,
+                            message: s.discordSaved,
+                            isError: false,
+                          );
+                        }
+                      },
+                    ),
+                  ),
+                  InsetTile(
+                    title: s.discordApplicationId,
+                    subtitle: idLabel,
+                    leading: const Icon(Icons.vpn_key_rounded),
+                    onTap: () => _editApplicationId(context, discord),
+                  ),
+                ],
+              ),
+            ],
+          );
+        },
+      ),
+    );
+  }
+
+  Future<void> _editApplicationId(
+    BuildContext context,
+    DiscordPresenceSettings discord,
+  ) async {
+    final controller = TextEditingController(text: discord.applicationId);
+    final saved = await showModalBottomSheet<bool>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: const Color(0xFF1A1624),
+      showDragHandle: true,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
+      ),
+      builder: (ctx) {
+        final bottom = MediaQuery.viewInsetsOf(ctx).bottom;
+        return Padding(
+          padding: EdgeInsets.fromLTRB(20, 4, 20, 16 + bottom),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                s.discordApplicationId,
+                style: Theme.of(ctx).textTheme.titleLarge?.copyWith(
+                      fontWeight: FontWeight.w800,
+                    ),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                s.discordApplicationIdHint,
+                style: Theme.of(ctx).textTheme.bodyMedium?.copyWith(
+                      color: Theme.of(ctx).colorScheme.onSurfaceVariant,
+                    ),
+              ),
+              const SizedBox(height: 16),
+              TextField(
+                controller: controller,
+                keyboardType: TextInputType.number,
+                autofocus: true,
+                style: const TextStyle(fontWeight: FontWeight.w600),
+                decoration: InputDecoration(
+                  hintText: '123456789012345678',
+                  filled: true,
+                  fillColor: const Color(0xFF121018),
+                  contentPadding: const EdgeInsets.symmetric(
+                    horizontal: 16,
+                    vertical: 14,
+                  ),
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    borderSide: BorderSide.none,
+                  ),
+                  enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    borderSide: BorderSide(
+                      color: AppTheme.playerPrimary.withValues(alpha: 0.35),
+                    ),
+                  ),
+                  focusedBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    borderSide: const BorderSide(
+                      color: AppTheme.playerPrimarySoft,
+                      width: 1.4,
+                    ),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 18),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton(
+                      onPressed: () => Navigator.pop(ctx, false),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: Colors.white,
+                        side: BorderSide(
+                          color: Colors.white.withValues(alpha: 0.28),
+                        ),
+                        padding: const EdgeInsets.symmetric(vertical: 14),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                      ),
+                      child: Text(s.cancel),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: FilledButton(
+                      onPressed: () => Navigator.pop(ctx, true),
+                      style: FilledButton.styleFrom(
+                        backgroundColor: AppTheme.playerPrimary,
+                        foregroundColor: Colors.white,
+                        padding: const EdgeInsets.symmetric(vertical: 14),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                      ),
+                      child: Text(s.save),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        );
+      },
+    );
+    if (saved == true) {
+      await discord.setApplicationId(controller.text);
+      if (context.mounted) {
+        TopToast.show(context, message: s.discordSaved, isError: false);
+      }
+    }
+    controller.dispose();
   }
 }
 

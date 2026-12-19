@@ -12,6 +12,7 @@ class TrackItem {
     this.share,
     this.folderCoverPath,
     this.durationMs,
+    this.coverUrl,
   });
 
   final String id;
@@ -25,6 +26,9 @@ class TrackItem {
   final String? folderCoverPath;
   final int? durationMs;
 
+  /// Public HTTPS cover for Discord / UI (`/v1/public/covers/{id}`).
+  final String? coverUrl;
+
   String get displayArtist =>
       (artist == null || artist!.trim().isEmpty) ? '' : artist!.trim();
 
@@ -36,6 +40,7 @@ class TrackItem {
     String? artist,
     String? album,
     int? durationMs,
+    String? coverUrl,
   }) {
     return TrackItem(
       id: id,
@@ -48,6 +53,7 @@ class TrackItem {
       share: share,
       folderCoverPath: folderCoverPath,
       durationMs: durationMs ?? this.durationMs,
+      coverUrl: coverUrl ?? this.coverUrl,
     );
   }
 
@@ -62,6 +68,7 @@ class TrackItem {
         'share': share,
         'folderCoverPath': folderCoverPath,
         'durationMs': durationMs,
+        'coverUrl': coverUrl,
       };
 
   factory TrackItem.fromJson(Map<String, Object?> json) {
@@ -79,6 +86,7 @@ class TrackItem {
       share: json['share'] as String?,
       folderCoverPath: json['folderCoverPath'] as String?,
       durationMs: json['durationMs'] as int?,
+      coverUrl: json['coverUrl'] as String?,
     );
   }
 }

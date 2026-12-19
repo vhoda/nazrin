@@ -76,14 +76,27 @@ class PlayerController extends ChangeNotifier {
   bool buffering = false;
   bool switchingTrack = false;
   bool shuffle = false;
+  /// App-owned shuffle order over [queue] indices (mpv shuffle is unused).
+  List<int> _shuffleOrder = [];
+  int _shuffleCursor = -1;
   Loop loop = Loop.off;
   Duration position = Duration.zero;
   Duration duration = Duration.zero;
+
+  /// Scrubber-only updates — avoids rebuilding the whole app ~12×/s.
+  final ValueNotifier<Duration> positionListenable =
+      ValueNotifier(Duration.zero);
+
   Uint8List? coverBytes;
   Uint8List? previousCoverBytes;
+  /// HTTPS: show via Image.network — no collect/save for the UI.
+  String? coverUrl;
+  String? previousCoverUrl;
 
   /// Survives clears so track changes can always blur the last real art.
   Uint8List? _lastGoodCover;
+  String? _lastGoodCoverUrl;
+  DateTime? _lastCacheSpeedNotify;
   String? errorMessage;
   Map<String, String> metadata = {};
   String? fileFormat;
@@ -168,10 +181,12 @@ class PlayerController extends ChangeNotifier {
     } catch (_) {}
     queue = [];
     index = -1;
+    _shuffleOrder = [];
+    _shuffleCursor = -1;
     playing = false;
     buffering = false;
     switchingTrack = false;
-    position = Duration.zero;
+    _setPosition(Duration.zero);
     duration = Duration.zero;
     metadata = {};
     fileFormat = null;
@@ -183,6 +198,10 @@ class PlayerController extends ChangeNotifier {
     _liveSeeking = false;
     coverBytes = null;
     previousCoverBytes = null;
+    coverUrl = null;
+    previousCoverUrl = null;
+    _lastGoodCover = null;
+    _lastGoodCoverUrl = null;
     await _sessions.clear();
     notifyListeners();
   }
@@ -213,38 +232,41 @@ class PlayerController extends ChangeNotifier {
 
   void _startOpenmptUiTick() {
     _openmptUiTick?.cancel();
-    // ~5 Hz scrubber from OpenMPT sample clock (not mpv, not get_position).
-    _openmptUiTick = Timer.periodic(const Duration(milliseconds: 200), (_) {
+    // ~4 Hz scrubber — positionListenable only (no full ChangeNotifier rebuild).
+    _openmptUiTick = Timer.periodic(const Duration(milliseconds: 250), (_) {
       final eng = _openmpt;
       if (eng == null || _liveSeeking) return;
-      var dirty = false;
-      // Seed duration once from OpenMPT estimate; grow if song outruns it.
+      var durationDirty = false;
       if (eng.duration > Duration.zero &&
           (_moduleDuration == null ||
               _moduleDuration == Duration.zero ||
               eng.duration > _moduleDuration!)) {
         duration = eng.duration;
         _moduleDuration = eng.duration;
-        dirty = true;
+        durationDirty = true;
       }
       final next = eng.position;
       if (next != position) {
-        position = next;
-        dirty = true;
+        _setPosition(next);
+        _scheduleSessionPersist();
       }
-      // Estimates are often short — never leave the thumb stuck at 100%.
       if (next > duration) {
         duration = next + const Duration(milliseconds: 500);
         _moduleDuration = duration;
-        dirty = true;
+        durationDirty = true;
       } else if (duration <= Duration.zero && next > Duration.zero) {
         duration = next + const Duration(seconds: 2);
-        dirty = true;
+        durationDirty = true;
       }
-      if (!dirty) return;
-      _scheduleSessionPersist();
-      notifyListeners();
+      if (durationDirty) notifyListeners();
     });
+  }
+
+  void _setPosition(Duration next) {
+    position = next;
+    if (positionListenable.value != next) {
+      positionListenable.value = next;
+    }
   }
 
   void _stopOpenmptUiTick() {
@@ -278,10 +300,11 @@ class PlayerController extends ChangeNotifier {
     // (keeps audio alive so iOS does not suspend between tracks).
     await _player!.setPrefetchPlaylist(true);
     // Keep filling the current stream; do not stop after a tiny initial fill.
+    // Desktop: smaller in-RAM demuxer — 32MB × growing playlist leaked to GBs.
     await _player!.setCache(
       const CacheSettings(
         mode: Cache.yes,
-        secs: Duration(seconds: 45),
+        secs: Duration(seconds: 20),
         onDisk: false,
         pause: true,
         pauseWait: Duration(milliseconds: 400),
@@ -290,9 +313,9 @@ class PlayerController extends ChangeNotifier {
     );
     await _player!.setDemuxer(
       const DemuxerSettings(
-        maxBytes: 32 * 1024 * 1024,
-        maxBackBytes: 4 * 1024 * 1024,
-        readahead: Duration(seconds: 8),
+        maxBytes: 12 * 1024 * 1024,
+        maxBackBytes: 2 * 1024 * 1024,
+        readahead: Duration(seconds: 6),
       ),
     );
 
@@ -302,9 +325,9 @@ class PlayerController extends ChangeNotifier {
         _listenOnPlayingChanged(value);
         if (value) {
           _startBufferWindow();
-        } else if (!buffering && !switchingTrack) {
-          // Keep warming a bit while paused; stop only when idle long-term.
-          _startBufferWindow();
+        } else {
+          // Stop HTTP warm / playlist growth while paused (RAM leak on long idle).
+          _stopBufferWindow();
         }
         notifyListeners();
       }),
@@ -341,12 +364,13 @@ class PlayerController extends ChangeNotifier {
         } else {
           next = value;
         }
-        if ((next.inMilliseconds - position.inMilliseconds).abs() < 80) {
+        // ~4 Hz scrubber via positionListenable — do NOT notifyListeners
+        // (that rebuilt browser/shell/covers every tick → RAM/CPU climb).
+        if ((next.inMilliseconds - position.inMilliseconds).abs() < 250) {
           return;
         }
-        position = next;
+        _setPosition(next);
         _scheduleSessionPersist();
-        notifyListeners();
       }),
       _player!.stream.mediaSessionCommands.listen((cmd) {
         switch (cmd) {
@@ -421,10 +445,7 @@ class PlayerController extends ChangeNotifier {
           notifyListeners();
         }
       }),
-      _player!.stream.shuffle.listen((value) {
-        shuffle = value;
-        notifyListeners();
-      }),
+      // Shuffle is owned by Nazrin ([_shuffleOrder]); ignore mpv's flag.
       _player!.stream.metadata.listen((value) {
         metadata = Map<String, String>.from(value);
         _mergeMetadataIntoCurrentTrack();
@@ -432,6 +453,11 @@ class PlayerController extends ChangeNotifier {
       }),
       _player!.stream.coverArt.listen((art) {
         if (isCurrentModule) return;
+        // HTTPS: API /cover is authoritative. mpv also fires coverArt when the
+        // next playlist entry is preloaded — that overwrote the correct art.
+        if (isCurrentHttps) return;
+        // Prefer folder/API art already loaded; ignore late embedded frames.
+        if (coverBytes != null && coverBytes!.isNotEmpty) return;
         final bytes = art?.bytes;
         if (bytes != null && bytes.isNotEmpty) {
           _setCover(bytes);
@@ -444,7 +470,15 @@ class PlayerController extends ChangeNotifier {
       _player!.stream.audioBitrate.listen(_onBitrate),
       _player!.stream.cacheSpeed.listen((value) {
         if (!isCurrentHttps) return;
-        if ((value - cacheSpeedBps).abs() < 256) return;
+        if ((value - cacheSpeedBps).abs() < 2048) return;
+        final now = DateTime.now();
+        final last = _lastCacheSpeedNotify;
+        if (last != null &&
+            now.difference(last) < const Duration(seconds: 2)) {
+          cacheSpeedBps = value;
+          return;
+        }
+        _lastCacheSpeedNotify = now;
         cacheSpeedBps = value;
         notifyListeners();
       }),
@@ -505,19 +539,32 @@ class PlayerController extends ChangeNotifier {
     final nextIsModule = forTrack != null && needsWavTranscode(forTrack.path);
     if (nextIsModule) {
       previousCoverBytes = null;
+      previousCoverUrl = null;
       coverBytes = null;
+      coverUrl = null;
       _lastGoodCover = null;
+      _lastGoodCoverUrl = null;
       return;
     }
-    final outgoing = (coverBytes != null && coverBytes!.isNotEmpty)
-        ? coverBytes
-        : _lastGoodCover;
-    if (outgoing != null && outgoing.isNotEmpty) {
-      // Copy so blur layer survives even if buffers are reused.
-      previousCoverBytes = Uint8List.fromList(outgoing);
-      _lastGoodCover = previousCoverBytes;
+    final outgoingUrl = (coverUrl != null && coverUrl!.isNotEmpty)
+        ? coverUrl
+        : _lastGoodCoverUrl;
+    if (outgoingUrl != null && outgoingUrl.isNotEmpty) {
+      previousCoverUrl = outgoingUrl;
+      _lastGoodCoverUrl = outgoingUrl;
+      previousCoverBytes = null;
+    } else {
+      previousCoverUrl = null;
+      final outgoing = (coverBytes != null && coverBytes!.isNotEmpty)
+          ? coverBytes
+          : _lastGoodCover;
+      if (outgoing != null && outgoing.isNotEmpty) {
+        previousCoverBytes = Uint8List.fromList(outgoing);
+        _lastGoodCover = previousCoverBytes;
+      }
     }
     coverBytes = null;
+    coverUrl = null;
   }
 
   bool get isCurrentHttps {
@@ -525,55 +572,89 @@ class PlayerController extends ChangeNotifier {
     return t?.protocol == ServerProtocol.https;
   }
 
+  bool get hasCoverArt =>
+      (coverUrl != null && coverUrl!.isNotEmpty) ||
+      (coverBytes != null && coverBytes!.isNotEmpty);
+
   void _setCover(Uint8List bytes) {
     if (isCurrentModule) return;
     _lastGoodCover = bytes;
     coverBytes = bytes;
+    coverUrl = null;
+    _lastGoodCoverUrl = null;
     notifyListeners();
     unawaited(_pushMediaSession());
-    // previousCoverBytes stays until the track settles (blur + spinner).
+  }
+
+  void _setCoverUrl(String url) {
+    if (isCurrentModule) return;
+    coverUrl = url;
+    _lastGoodCoverUrl = url;
+    // Keep existing coverBytes until full-quality fetch lands — clearing them
+    // here made minimize→resume flash empty while Image.network reloaded.
+    notifyListeners();
+    unawaited(_pushMediaSession());
   }
 
   void _finishCoverTransition() {
-    if (previousCoverBytes == null) return;
-    final keep = previousCoverBytes;
-    // Wait for blur fade-out + new cover fade-in (~520ms).
+    if (previousCoverBytes == null && previousCoverUrl == null) return;
+    final keepBytes = previousCoverBytes;
+    final keepUrl = previousCoverUrl;
     Timer(const Duration(milliseconds: 640), () {
       if (switchingTrack || buffering) return;
-      if (!identical(previousCoverBytes, keep) &&
-          previousCoverBytes?.length != keep?.length) {
+      if (previousCoverUrl != keepUrl) return;
+      if (!identical(previousCoverBytes, keepBytes) &&
+          previousCoverBytes?.length != keepBytes?.length) {
         return;
       }
       previousCoverBytes = null;
+      previousCoverUrl = null;
       notifyListeners();
     });
   }
 
-  Future<void> _loadFolderCover(TrackItem track, {bool force = false}) async {
+  Future<void> _loadFolderCover(TrackItem track) async {
     if (needsWavTranscode(track.path)) {
       coverBytes = null;
       previousCoverBytes = null;
+      coverUrl = null;
+      previousCoverUrl = null;
       notifyListeners();
       return;
     }
+    final pathAtStart = track.path;
     try {
-      final bytes = force
-          ? await _covers.coverForFolder(
-              serverId: track.serverId,
-              folderPath: parentRemotePath(track.path),
-              share: track.share,
-              force: true,
-            )
-          : await _covers.coverForTrack(track);
-      if (current?.path != track.path && lastPlayed?.path != track.path) {
+      if (track.protocol == ServerProtocol.https) {
+        final url = await _covers.urlForTrack(track);
+        if (current?.path != pathAtStart && lastPlayed?.path != pathAtStart) {
+          return;
+        }
+        if (url == null || url.isEmpty) {
+          Timer(const Duration(milliseconds: 600), () {
+            if (current?.path != pathAtStart) return;
+            if (hasCoverArt) return;
+            previousCoverBytes = null;
+            previousCoverUrl = null;
+            notifyListeners();
+          });
+          return;
+        }
+        _setCoverUrl(url);
+        // One full-quality fetch: durable Image.memory + media session.
+        // Avoids Image.network-only (breaks while minimized on Windows).
+        await _loadHttpsCoverBytes(track, pathAtStart);
+        return;
+      }
+      final bytes = await _covers.coverForTrack(track);
+      if (current?.path != pathAtStart && lastPlayed?.path != pathAtStart) {
         return;
       }
       if (bytes == null || bytes.isEmpty) {
-        // Keep blur until we know there is no art — never flash the pill early.
         Timer(const Duration(milliseconds: 600), () {
-          if (current?.path != track.path) return;
-          if (coverBytes != null) return;
+          if (current?.path != pathAtStart) return;
+          if (hasCoverArt) return;
           previousCoverBytes = null;
+          previousCoverUrl = null;
           notifyListeners();
         });
         return;
@@ -582,12 +663,37 @@ class PlayerController extends ChangeNotifier {
     } catch (_) {}
   }
 
+  Future<void> _loadHttpsCoverBytes(TrackItem track, String pathAtStart) async {
+    try {
+      final bytes = await _covers.coverForTrack(track);
+      if (bytes == null || bytes.isEmpty) return;
+      if (current?.path != pathAtStart && lastPlayed?.path != pathAtStart) {
+        return;
+      }
+      // Prefer memory for UI (minimize-safe). Keep coverUrl for Discord.
+      coverBytes = bytes;
+      _lastGoodCover = bytes;
+      notifyListeners();
+      unawaited(_pushMediaSession());
+    } catch (_) {}
+  }
+
   /// Re-fetch covers after returning to the app / reconnecting.
-  Future<void> refreshCovers() async {
-    _covers.invalidateMisses();
+  Future<void> refreshCovers({bool force = false}) async {
     final track = current ?? lastPlayed;
     if (track == null) return;
-    await _loadFolderCover(track, force: true);
+    // Resume after minimize: if we already hold art, don't re-download.
+    if (!force &&
+        track.protocol == ServerProtocol.https &&
+        coverBytes != null &&
+        coverBytes!.isNotEmpty &&
+        coverUrl != null &&
+        coverUrl!.isNotEmpty) {
+      notifyListeners();
+      return;
+    }
+    if (force) _covers.invalidateMisses();
+    await _loadFolderCover(track);
   }
 
   bool _isBenignNetworkNoise(String text) {
@@ -609,14 +715,32 @@ class PlayerController extends ChangeNotifier {
     List<TrackItem> tracks, {
     int startIndex = 0,
     bool play = true,
+    bool? shuffleEnabled,
   }) async {
     await initialize();
     if (tracks.isEmpty) return;
     final gen = ++_playGeneration;
     _commitHistory();
     final fromTrack = current;
+    if (shuffleEnabled != null) {
+      shuffle = shuffleEnabled;
+      if (!shuffle) {
+        _shuffleOrder = [];
+        _shuffleCursor = -1;
+      }
+    }
     queue = List.of(tracks);
-    index = startIndex.clamp(0, queue.length - 1);
+    late final int start;
+    if (shuffleEnabled == true && queue.length > 1) {
+      // Fresh shuffle across the whole library — start on a random track.
+      _shuffleOrder = List<int>.generate(queue.length, (i) => i)..shuffle();
+      _shuffleCursor = 0;
+      start = _shuffleOrder.first;
+    } else {
+      start = startIndex.clamp(0, queue.length - 1);
+      _syncShuffleCursor(preferIndex: start);
+    }
+    index = start;
     lastPlayed = queue[index];
     _beginListenSession(forceRunning: play);
     switchingTrack = true;
@@ -631,7 +755,7 @@ class PlayerController extends ChangeNotifier {
     _moduleDuration = null;
     moduleChannelCount = 2;
     _liveSeeking = false;
-    position = Duration.zero;
+    _setPosition(Duration.zero);
     duration = Duration.zero;
     buffering = true;
     // Footer / now-playing appear immediately, before network work.
@@ -824,7 +948,7 @@ class PlayerController extends ChangeNotifier {
         }
         // Always start the UI clock at the seek target (normally 0), never
         // whatever mpv reported during PCM bring-up.
-        position = cappedStart;
+        _setPosition(cappedStart);
         if (gen != _playGeneration) {
           await _stopLiveModule();
           return;
@@ -873,17 +997,15 @@ class PlayerController extends ChangeNotifier {
     if (_advancingTrack) return;
     _advancingTrack = true;
     try {
-      _commitHistory();
+      _commitHistory(trackCompleted: true);
       if (queue.isEmpty || index < 0) return;
       if (loop == Loop.file) {
         await playTracks(queue, startIndex: index, play: true);
         return;
       }
-      final nextIdx = index + 1;
-      if (nextIdx < queue.length) {
+      final nextIdx = _adjacentQueueIndex(forward: true);
+      if (nextIdx != null) {
         await playTracks(queue, startIndex: nextIdx, play: true);
-      } else if (loop == Loop.playlist) {
-        await playTracks(queue, startIndex: 0, play: true);
       }
     } finally {
       _advancingTrack = false;
@@ -942,15 +1064,19 @@ class PlayerController extends ChangeNotifier {
   }
 
   void _onPlaylistChanged(Playlist playlist) {
-    // Natural end is owned by [_onNaturalTrackEnd] (commit + playTracks).
-    // Ignore mpv's own hop so we don't double-advance or wipe the session.
+    // When the next track was preloaded, mpv often hops before eof. Claim the
+    // advance here (scrobble + cover) and block [_onNaturalTrackEnd] so we
+    // don't skip a track or wipe the new listen session.
     if (_advancingTrack) return;
     final newIndex = _queueIndexForMedia(playlist.current);
-    if (newIndex != null && newIndex != index) {
-      // Rare: mpv moved before our eof handler — still scrobble, then sync.
-      _commitHistory();
+    if (newIndex == null || newIndex == index) return;
+
+    _advancingTrack = true;
+    try {
+      _commitHistory(trackCompleted: true);
       final fromTrack = current;
       index = newIndex;
+      _syncShuffleCursor(preferIndex: index);
       lastPlayed = queue[index];
       switchingTrack = true;
       _beginCoverTransition(forTrack: queue[index], fromTrack: fromTrack);
@@ -960,13 +1086,15 @@ class PlayerController extends ChangeNotifier {
       cacheSpeedBps = 0;
       audioBitrate = null;
       sampleRate = null;
-      position = Duration.zero;
+      _setPosition(Duration.zero);
+      duration = Duration.zero;
       _beginListenSession(forceRunning: true);
       unawaited(_enqueueMpvAhead(_playGeneration));
       unawaited(_prefetchAround());
       unawaited(_loadFolderCover(queue[index]));
       notifyListeners();
       unawaited(_pushMediaSession());
+      unawaited(persistSession());
       Timer(const Duration(milliseconds: 350), () {
         if (index != newIndex) return;
         switchingTrack = false;
@@ -976,33 +1104,63 @@ class PlayerController extends ChangeNotifier {
         _finishCoverTransition();
         unawaited(_pushMediaSession());
       });
+    } finally {
+      // Keep the gate closed briefly so a late eof can't double-advance.
+      Timer(const Duration(milliseconds: 200), () {
+        _advancingTrack = false;
+      });
     }
   }
 
-  /// Append upcoming non-module tracks to the mpv playlist (lock-screen safe).
+  /// Keep mpv playlist ≈ current + up to 2 next (lock-screen safe).
+  /// Trims with [remove] only — [clearPlaylist] was crashing native Windows
+  /// (flutter_windows.dll / Intel GPU 0xc0000005) mid-playback.
   Future<void> _enqueueMpvAhead(int gen) async {
     if (_player == null || queue.isEmpty || index < 0) return;
     if (isLiveModule) return;
     if (needsWavTranscode(queue[index].path)) return;
     if (loop == Loop.file) return;
     try {
+      await _trimMpvPlaylistPast();
+      if (gen != _playGeneration) return;
+
       final loaded = <String>{};
       for (final media in _player!.state.playback.playlist.items) {
         final path = media.extras?['path']?.toString();
         if (path != null && path.isNotEmpty) loaded.add(path);
       }
-      for (var step = 1; step <= 3; step++) {
+      final upcoming = _upcomingQueueIndices(limit: 2);
+      for (final nextIdx in upcoming) {
         if (gen != _playGeneration) return;
-        final nextIdx = index + step;
-        if (nextIdx >= queue.length) break;
         final track = queue[nextIdx];
         if (needsWavTranscode(track.path)) break;
         if (loaded.contains(track.path)) continue;
-        unawaited(_warmHttpsStream(track));
+        unawaited(_warmHttpsStream(track, bytes: 262144));
         final media = await _mediaFor(track);
         if (gen != _playGeneration) return;
         await _player!.add(media);
         loaded.add(track.path);
+      }
+    } catch (_) {}
+  }
+
+  /// Drop finished entries before the playhead; cap length at 3.
+  Future<void> _trimMpvPlaylistPast() async {
+    final player = _player;
+    if (player == null) return;
+    try {
+      // Remove already-played items at the front (safe while current plays).
+      for (var guard = 0; guard < 8; guard++) {
+        final pl = player.state.playback.playlist;
+        if (pl.index <= 0 || pl.items.length <= 1) break;
+        await player.remove(0);
+      }
+      // Cap total playlist size (current + 2 ahead).
+      for (var guard = 0; guard < 8; guard++) {
+        final pl = player.state.playback.playlist;
+        final maxLen = pl.index + 1 + 2;
+        if (pl.items.length <= maxLen) break;
+        await player.remove(pl.items.length - 1);
       }
     } catch (_) {}
   }
@@ -1089,9 +1247,9 @@ class PlayerController extends ChangeNotifier {
 
   void _startBufferWindow() {
     _bufferWindowTick?.cancel();
-    // Sliding window: re-warm current ± neighbors while this track plays.
-    _bufferWindowTick = Timer.periodic(const Duration(seconds: 10), (_) {
-      if (_player == null) return;
+    // Sliding window while playing only — less often to limit RAM/CPU.
+    _bufferWindowTick = Timer.periodic(const Duration(seconds: 45), (_) {
+      if (_player == null || !playing) return;
       if (queue.isEmpty || index < 0) return;
       unawaited(_prefetchAround());
       unawaited(_enqueueMpvAhead(_playGeneration));
@@ -1103,8 +1261,18 @@ class PlayerController extends ChangeNotifier {
     _bufferWindowTick = null;
   }
 
-  /// Sliding cache window around [index]: prev 2 · current · next 4.
+  /// Sliding cache window around [index]: current + next (keeps skip-ahead).
   Future<void> _prefetchAround() async {
+    // Drop cover RAM for tracks far from the playhead (large play-all queues).
+    if (queue.length > 80) {
+      unawaited(_covers.trimToRecent(
+        serverId: queue[index].serverId,
+        keepPaths: {
+          for (final i in _upcomingQueueIndices(limit: 1)) queue[i].path,
+          queue[index].path,
+        },
+      ));
+    }
     final i = index;
     if (i < 0 || i >= queue.length) return;
     final gen = ++_bufferWindowGen;
@@ -1115,29 +1283,22 @@ class PlayerController extends ChangeNotifier {
         if (gen != _bufferWindowGen) return;
         if (qi < 0 || qi >= queue.length) return;
         final track = queue[qi];
-        unawaited(_covers.coverForTrack(track));
+        // HTTPS covers = Image.network URL; no byte prefetch here.
         await _warmHttpsStream(track, bytes: bytes);
       }
 
-      // Current gets the biggest head; then next×4; then previous×2.
-      await warmAt(i, 1572864); // ~1.5 MB
+      // Tight window: current + next 1 (was 3× warm → RAM climb over hours).
+      await warmAt(i, 393216); // ~384 KB
       if (gen != _bufferWindowGen) return;
-      for (var step = 1; step <= 4; step++) {
-        if (gen != _bufferWindowGen) return;
-        await warmAt(i + step, step <= 2 ? 1048576 : 524288);
-      }
-      for (var step = 1; step <= 2; step++) {
-        if (gen != _bufferWindowGen) return;
-        await warmAt(i - step, 524288);
-      }
+      await warmAt(i + 1, 196608); // ~192 KB
       return;
     }
 
     await _prefetch.prefetchUpcoming(
       queue: queue,
       currentIndex: i,
-      count: 4,
-      behind: 2,
+      count: 2,
+      behind: 1,
     );
   }
 
@@ -1180,8 +1341,7 @@ class PlayerController extends ChangeNotifier {
       final openmpt = _openmpt;
       if (openmpt != null) {
         openmpt.seekTo(target);
-        position = target;
-        notifyListeners();
+        _setPosition(target);
         return;
       }
 
@@ -1193,7 +1353,7 @@ class PlayerController extends ChangeNotifier {
         _liveSeeking = true;
         switchingTrack = true;
         buffering = true;
-        position = target;
+        _setPosition(target);
         notifyListeners();
         await _stopLiveModule();
         if (gen != _playGeneration) {
@@ -1213,7 +1373,7 @@ class PlayerController extends ChangeNotifier {
             _liveSeeking = false;
             return;
           }
-          position = target;
+          _setPosition(target);
           switchingTrack = false;
           buffering = false;
           _liveSeeking = false;
@@ -1263,9 +1423,13 @@ class PlayerController extends ChangeNotifier {
 
   Future<void> next() async {
     if (queue.isEmpty || index < 0) return;
-    final base = _pendingSkipIndex ?? index;
-    final target = base + 1;
-    if (target >= queue.length) {
+    // If a skip is already pending, resolve from that target as "current".
+    if (_pendingSkipIndex != null) {
+      index = _pendingSkipIndex!;
+      _syncShuffleCursor(preferIndex: index);
+    }
+    final target = _adjacentQueueIndex(forward: true);
+    if (target == null) {
       switchingTrack = false;
       notifyListeners();
       return;
@@ -1277,9 +1441,12 @@ class PlayerController extends ChangeNotifier {
 
   Future<void> previous() async {
     if (queue.isEmpty || index < 0) return;
-    final base = _pendingSkipIndex ?? index;
-    final target = base - 1;
-    if (target < 0) {
+    if (_pendingSkipIndex != null) {
+      index = _pendingSkipIndex!;
+      _syncShuffleCursor(preferIndex: index);
+    }
+    final target = _adjacentQueueIndex(forward: false);
+    if (target == null) {
       if (position > const Duration(seconds: 2)) {
         await seek(Duration.zero);
       }
@@ -1309,7 +1476,132 @@ class PlayerController extends ChangeNotifier {
   }
 
   Future<void> toggleShuffle() async {
-    await _player?.setShuffle(!shuffle);
+    shuffle = !shuffle;
+    if (shuffle) {
+      _rebuildShuffleOrder(preferIndex: index);
+    } else {
+      _shuffleOrder = [];
+      _shuffleCursor = -1;
+    }
+    notifyListeners();
+    unawaited(persistSession());
+    // Drop mpv's old sequential "next" entries so eof / skip follow shuffle.
+    await _reloadMpvQueueHead();
+  }
+
+  /// Re-open the current item alone, then preload the correct upcoming tracks.
+  Future<void> _reloadMpvQueueHead() async {
+    if (_player == null || queue.isEmpty || index < 0) return;
+    if (isLiveModule) return;
+    final track = queue[index];
+    if (needsWavTranscode(track.path)) return;
+    final gen = _playGeneration;
+    try {
+      final pos = position;
+      final wasPlaying = playing;
+      final media = await _mediaFor(track);
+      if (gen != _playGeneration) return;
+      await _player!.open(media, play: wasPlaying);
+      if (gen != _playGeneration) return;
+      if (pos > const Duration(milliseconds: 800)) {
+        await _player!.seek(pos);
+      }
+      unawaited(_enqueueMpvAhead(gen));
+    } catch (_) {}
+  }
+
+  void _rebuildShuffleOrder({int? preferIndex}) {
+    final n = queue.length;
+    if (n == 0) {
+      _shuffleOrder = [];
+      _shuffleCursor = -1;
+      return;
+    }
+    final order = List<int>.generate(n, (i) => i)..shuffle();
+    final prefer = preferIndex ?? index;
+    if (prefer >= 0 && prefer < n) {
+      order.remove(prefer);
+      order.insert(0, prefer);
+      _shuffleCursor = 0;
+    } else {
+      _shuffleCursor = 0;
+    }
+    _shuffleOrder = order;
+  }
+
+  void _syncShuffleCursor({required int preferIndex}) {
+    if (!shuffle || queue.isEmpty) return;
+    if (_shuffleOrder.length != queue.length ||
+        !_shuffleOrder.contains(preferIndex)) {
+      _rebuildShuffleOrder(preferIndex: preferIndex);
+      return;
+    }
+    _shuffleCursor = _shuffleOrder.indexOf(preferIndex);
+  }
+
+  /// Next/previous queue index honoring [shuffle] and playlist [loop].
+  int? _adjacentQueueIndex({required bool forward}) {
+    if (queue.isEmpty || index < 0) return null;
+
+    if (!shuffle) {
+      if (forward) {
+        final next = index + 1;
+        if (next < queue.length) return next;
+        if (loop == Loop.playlist) return 0;
+        return null;
+      }
+      final prev = index - 1;
+      return prev >= 0 ? prev : null;
+    }
+
+    _syncShuffleCursor(preferIndex: index);
+    if (_shuffleOrder.isEmpty) return null;
+
+    if (forward) {
+      final next = _shuffleCursor + 1;
+      if (next < _shuffleOrder.length) {
+        _shuffleCursor = next;
+        return _shuffleOrder[next];
+      }
+      if (loop != Loop.playlist) return null;
+      // Reshuffle for the next cycle; avoid starting on the same track.
+      final current = index;
+      _rebuildShuffleOrder();
+      if (_shuffleOrder.length > 1 && _shuffleOrder.first == current) {
+        _shuffleOrder.add(_shuffleOrder.removeAt(0));
+      }
+      _shuffleCursor = 0;
+      return _shuffleOrder[0];
+    }
+
+    final prev = _shuffleCursor - 1;
+    if (prev < 0) return null;
+    _shuffleCursor = prev;
+    return _shuffleOrder[prev];
+  }
+
+  List<int> _upcomingQueueIndices({required int limit}) {
+    if (queue.isEmpty || index < 0 || limit <= 0) return const [];
+    if (!shuffle) {
+      final out = <int>[];
+      for (var i = index + 1; i < queue.length && out.length < limit; i++) {
+        out.add(i);
+      }
+      if (loop == Loop.playlist) {
+        for (var i = 0; i < index && out.length < limit; i++) {
+          out.add(i);
+        }
+      }
+      return out;
+    }
+    _syncShuffleCursor(preferIndex: index);
+    final out = <int>[];
+    for (var i = _shuffleCursor + 1;
+        i < _shuffleOrder.length && out.length < limit;
+        i++) {
+      out.add(_shuffleOrder[i]);
+    }
+    return out;
   }
 
   Future<void> cycleLoop() async {
@@ -1611,8 +1903,13 @@ class PlayerController extends ChangeNotifier {
     if (playing && !buffering && _listenStartedAt != null) {
       _listenRunningSince = DateTime.now();
     }
-    // Retry POSTs that failed while suspended.
+    // Retry POSTs that failed while suspended; nudge UI (covers kept in RAM).
+    notifyListeners();
     unawaited(flushPendingScrobbles());
+    // Only reload if art was lost while hidden — never wipe a good cover.
+    if (!hasCoverArt) {
+      unawaited(refreshCovers(force: true));
+    }
   }
 
   void _listenFlushWallClock() {
@@ -1654,12 +1951,12 @@ class PlayerController extends ChangeNotifier {
     }
   }
 
-  void _commitHistory() {
+  void _commitHistory({bool trackCompleted = false}) {
     final track = _listenTrack ?? current;
     if (track == null) return;
     _longPauseCommit?.cancel();
     _listenFlushWallClock();
-    final listenedMs = _listenAccumulated.inMilliseconds;
+    var listenedMs = _listenAccumulated.inMilliseconds;
     final started = _listenStartedAt ?? DateTime.now();
     // Prefer session duration; fall back to live position if still on same track.
     final progressMs = (_listenTrack != null &&
@@ -1674,6 +1971,22 @@ class PlayerController extends ChangeNotifier {
     final album = _listenAlbum;
     final durationMs = _listenDurationMs ??
         (duration > Duration.zero ? duration.inMilliseconds : null);
+    // Natural end while minimized can under-count wall time — if the track
+    // finished, trust position / duration so metrics still post.
+    if (trackCompleted) {
+      if (progressMs > listenedMs) listenedMs = progressMs;
+      if (durationMs != null &&
+          durationMs > 0 &&
+          listenedMs < durationMs &&
+          listenedMs >= (durationMs * 0.8).round()) {
+        listenedMs = durationMs;
+      } else if (durationMs != null &&
+          durationMs >= 5000 &&
+          listenedMs < 5000 &&
+          progressMs >= (durationMs * 0.85).round()) {
+        listenedMs = durationMs;
+      }
+    }
     // Reset before async work so we never double-post the same session.
     _listenAccumulated = Duration.zero;
     _listenRunningSince = null;
@@ -1904,6 +2217,8 @@ class PlayerController extends ChangeNotifier {
     _longPauseCommit?.cancel();
     _stopBufferWindow();
     _stopOpenmptUiTick();
+    // Do not dispose positionListenable while UI may still listen — that
+    // raced into flutter_windows.dll access violations on Windows.
     unawaited(persistSession());
     unawaited(_stopLiveModule());
     unawaited(ModuleTranscoder.clearAll());

@@ -10,6 +10,10 @@
 	<string>Nazrin</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Nazrin necesita la red local para conectar a tus servidores SMB y FTP.</string>
+	<key>LSApplicationQueriesSchemes</key>
+	<array>
+		<string>instagram-stories</string>
+	</array>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>
 	<key>UIFileSharingEnabled</key>

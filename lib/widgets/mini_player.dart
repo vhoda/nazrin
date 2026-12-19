@@ -32,12 +32,19 @@ class MiniPlayer extends StatelessWidget {
     final playing = context.select((PlayerController p) => p.playing);
     final coverBytes =
         context.select((PlayerController p) => isModule ? null : p.coverBytes);
+    final coverUrl =
+        context.select((PlayerController p) => isModule ? null : p.coverUrl);
     final previous =
         context.select((PlayerController p) => isModule ? null : p.previousCoverBytes);
+    final previousUrl =
+        context.select((PlayerController p) => isModule ? null : p.previousCoverUrl);
     final badge = context.select((PlayerController p) {
       if (isModule) return p.formatBadge;
-      final hasCover = p.coverBytes != null && p.coverBytes!.isNotEmpty;
-      if (!hasCover && p.previousCoverBytes == null) return p.formatBadge;
+      if (!p.hasCoverArt &&
+          p.previousCoverBytes == null &&
+          (p.previousCoverUrl == null || p.previousCoverUrl!.isEmpty)) {
+        return p.formatBadge;
+      }
       return null;
     });
 
@@ -61,6 +68,8 @@ class MiniPlayer extends StatelessWidget {
                   child: CoverArtView(
                     bytes: coverBytes,
                     previousBytes: previous,
+                    url: coverUrl,
+                    previousUrl: previousUrl,
                     size: 48,
                     fallbackColor: AppTheme.missingCover,
                     formatBadge: badge,

@@ -6,8 +6,8 @@
 #include <stdint.h>
 #include <string.h>
 
-#include "libopenmpt/libopenmpt.h"
-#include "libopenmpt/libopenmpt_ext.h"
+#include "../OpenMPT/lib/include/libopenmpt/libopenmpt.h"
+#include "../OpenMPT/lib/include/libopenmpt/libopenmpt_ext.h"
 
 #define NAZRIN_EXPORT __attribute__((visibility("default"))) __attribute__((used))
 

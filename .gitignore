@@ -33,6 +33,9 @@ migrate_working_dir/
 /build/
 /coverage/
 
+# Vendored libopenmpt sources copied into the local iOS plugin before each build.
+packages/nazrin_openmpt/ios/nazrin_openmpt/Vendor/
+
 # Symbolication related
 app.*.symbols
 

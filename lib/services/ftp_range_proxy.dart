@@ -31,6 +31,8 @@ class FtpRangeProxy {
 
   int get port => _server?.port ?? 0;
 
+  static const int _maxRoutes = 8;
+
   Future<Uri> register({
     required ServerConfig server,
     required String password,
@@ -38,6 +40,21 @@ class FtpRangeProxy {
     int? knownSize,
   }) async {
     await ensureStarted();
+    // Reuse an existing route for the same remote file.
+    for (final entry in _routes.entries) {
+      final r = entry.value;
+      if (r.server.id == server.id && r.remotePath == remotePath) {
+        r.password = password;
+        if (knownSize != null && knownSize > 0) r.knownSize = knownSize;
+        return Uri(
+          scheme: 'http',
+          host: '127.0.0.1',
+          port: port,
+          path: '/${entry.key}',
+        );
+      }
+    }
+    await _pruneRoutes();
     final id = 't${_seq++}';
     _routes[id] = _ProxyRoute(
       server: server,
@@ -51,6 +68,18 @@ class FtpRangeProxy {
       port: port,
       path: '/$id',
     );
+  }
+
+  Future<void> _pruneRoutes() async {
+    while (_routes.length >= _maxRoutes) {
+      final oldest = _routes.keys.first;
+      final route = _routes.remove(oldest);
+      final cached = route?.cachedFile;
+      if (cached == null) continue;
+      try {
+        if (await cached.exists()) await cached.delete();
+      } catch (_) {}
+    }
   }
 
   Future<void> dispose() async {
@@ -240,7 +269,7 @@ class _ProxyRoute {
   });
 
   final ServerConfig server;
-  final String password;
+  String password;
   final String remotePath;
   int? knownSize;
   File? cachedFile;

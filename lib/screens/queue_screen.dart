@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../l10n/app_strings.dart';
+import '../models/server_config.dart';
 import '../models/track_item.dart';
 import '../services/audio_extensions.dart';
 import '../services/cover_art_service.dart';
@@ -109,6 +110,7 @@ class _QueueTile extends StatefulWidget {
 
 class _QueueTileState extends State<_QueueTile> {
   Uint8List? _bytes;
+  String? _url;
 
   @override
   void initState() {
@@ -120,22 +122,42 @@ class _QueueTileState extends State<_QueueTile> {
   void didUpdateWidget(covariant _QueueTile oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.track.path != widget.track.path ||
-        oldWidget.track.serverId != widget.track.serverId) {
+        oldWidget.track.serverId != widget.track.serverId ||
+        oldWidget.track.coverUrl != widget.track.coverUrl) {
       _bytes = null;
+      _url = null;
       _load();
     }
   }
 
   Future<void> _load() async {
     if (isModuleFile(widget.track.path)) {
-      if (mounted) setState(() => _bytes = null);
+      if (mounted) {
+        setState(() {
+          _bytes = null;
+          _url = null;
+        });
+      }
       return;
     }
     try {
+      if (widget.track.protocol == ServerProtocol.https) {
+        final url =
+            await CoverArtService.instance.urlForTrack(widget.track);
+        if (!mounted) return;
+        setState(() {
+          _url = url;
+          _bytes = null;
+        });
+        return;
+      }
       final bytes =
           await CoverArtService.instance.coverForTrack(widget.track);
       if (!mounted) return;
-      setState(() => _bytes = bytes);
+      setState(() {
+        _bytes = bytes;
+        _url = null;
+      });
     } catch (_) {}
   }
 
@@ -179,10 +201,11 @@ class _QueueTileState extends State<_QueueTile> {
           : null,
       leading: CoverArtView(
         bytes: _bytes,
+        url: _url,
         size: 44,
         borderRadius: 10,
         fallbackColor: AppTheme.missingCover,
-        formatBadge: _bytes == null
+        formatBadge: (_bytes == null && (_url == null || _url!.isEmpty))
             ? '.${extensionOf(widget.track.path)}'
             : null,
       ),

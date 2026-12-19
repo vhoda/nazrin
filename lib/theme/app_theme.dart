@@ -9,6 +9,16 @@ class AppTheme {
   static const playerPrimaryDark = Color(0xFF6F557E);
   static const playerPrimarySoft = Color(0xFFB79BC4);
   static const missingCover = Color(0xFF19191A);
+  static const dialogSurface = Color(0xFF1C1828);
+
+  /// Dialogs / sheets: always a normal rounded rect (never organic blobs).
+  static const dialogShape = RoundedRectangleBorder(
+    borderRadius: BorderRadius.all(Radius.circular(20)),
+  );
+
+  static const sheetShape = RoundedRectangleBorder(
+    borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+  );
 
   static ExpressiveThemeData buildExpressive() {
     final fontFamily = GoogleFonts.outfit().fontFamily;
@@ -40,6 +50,26 @@ class AppTheme {
       ),
     );
 
+    final appliedLight = ExpressiveComponentThemes.apply(base.materialTheme);
+    final appliedDark = ExpressiveComponentThemes.apply(dark);
+
+    // Re-assert rectangular dialogs after expressive component themes (organic
+    // shapes otherwise leak into AlertDialog / ModalBottomSheet).
+    final dialogTheme = const DialogThemeData(
+      backgroundColor: dialogSurface,
+      surfaceTintColor: Colors.transparent,
+      shape: dialogShape,
+      alignment: Alignment.center,
+      clipBehavior: Clip.antiAlias,
+    );
+    final sheetTheme = const BottomSheetThemeData(
+      backgroundColor: dialogSurface,
+      surfaceTintColor: Colors.transparent,
+      shape: sheetShape,
+      clipBehavior: Clip.antiAlias,
+      showDragHandle: true,
+    );
+
     return ExpressiveThemeData(
       colors: base.colors,
       typography: base.typography,
@@ -50,8 +80,14 @@ class AppTheme {
       opacity: base.opacity,
       state: base.state,
       shape: base.shape,
-      materialTheme: ExpressiveComponentThemes.apply(base.materialTheme),
-      materialDarkTheme: ExpressiveComponentThemes.apply(dark),
+      materialTheme: appliedLight.copyWith(
+        dialogTheme: dialogTheme,
+        bottomSheetTheme: sheetTheme,
+      ),
+      materialDarkTheme: appliedDark.copyWith(
+        dialogTheme: dialogTheme,
+        bottomSheetTheme: sheetTheme,
+      ),
     );
   }
 }

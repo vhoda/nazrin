@@ -25,8 +25,8 @@ class AppStrings {
   String get addRemoteServerHint => 'SMB, FTP, FTPS o SFTP';
   String get addLocalFolder => _es ? 'Carpeta local' : 'Local folder';
   String get addLocalFolderHint => _es
-      ? 'Desde Files / En mi iPhone o el gestor de Android'
-      : 'From Files / On My iPhone or Android file manager';
+      ? 'Desde Files / En mi iPhone, Android o una carpeta de este equipo'
+      : 'From Files / On My iPhone, Android, or a folder on this PC';
   String get pickLocalFolder =>
       _es ? 'Elegir carpeta' : 'Choose folder';
   String get localFolderSaved =>
@@ -65,9 +65,41 @@ class AppStrings {
   String get shares => 'Shares';
   String get folder => _es ? 'Carpeta' : 'Folder';
   String get playAll => _es ? 'Reproducir todos' : 'Play all';
+  String get playEverything => _es ? 'Reproducir todo' : 'Play everything';
   String get playAllHint => _es
       ? 'Desde el primero hasta el final de esta carpeta'
       : 'From the first track to the end of this folder';
+  String get playEverythingHint => _es
+      ? 'Álbum 1, luego 2, luego 3… en orden'
+      : 'Album 1, then 2, then 3… in order';
+  String get playEverythingChoose => _es
+      ? '¿Cómo querés reproducir todo?'
+      : 'How do you want to play everything?';
+  String get playEverythingFolders => _es
+      ? 'Carpeta completa → siguiente'
+      : 'Full folder → next';
+  String get playEverythingFoldersHint => _es
+      ? 'Termina un álbum y sigue con el siguiente'
+      : 'Finish one album, then the next';
+  String get playEverythingShuffle => _es ? 'Aleatorio' : 'Shuffle';
+  String get playEverythingShuffleHint => _es
+      ? 'Mezcla pistas de todas las carpetas'
+      : 'Mix tracks from every folder';
+  String get buildingPlayAll =>
+      _es ? 'Armando la cola…' : 'Building the queue…';
+  String buildingPlayAllCount(int count) =>
+      _es ? 'Agregando… $count' : 'Adding… $count';
+  String get calculatingDuration =>
+      _es ? 'Calculando duración…' : 'Calculating duration…';
+  String trackCount(int count) => _es
+      ? (count == 1 ? '1 pista' : '$count pistas')
+      : (count == 1 ? '1 track' : '$count tracks');
+  String durationHoursMinutes(int hours, int minutes) =>
+      _es ? '${hours}h ${minutes}min' : '${hours}h ${minutes}min';
+  String durationMinutesSeconds(int minutes, int seconds) =>
+      '$minutes:${seconds.toString().padLeft(2, '0')}';
+  String durationSeconds(int seconds) =>
+      _es ? '${seconds}s' : '${seconds}s';
   String get noAudioInFolder =>
       _es ? 'No hay audio en esta carpeta' : 'No audio in this folder';
   String get emptyQueue => _es ? 'La cola está vacía' : 'The queue is empty';
@@ -82,13 +114,13 @@ class AppStrings {
   String get wrappedHint => _es ? 'El Wrapped futuro usará estos datos' : 'Future Wrapped will use this data';
   String get addServer => _es ? 'Agregar biblioteca' : 'Add library';
   String get addServerHint => _es
-      ? 'SMB, FTP o una carpeta del teléfono'
-      : 'SMB, FTP or a folder on this phone';
+      ? 'SMB, FTP o una carpeta local'
+      : 'SMB, FTP or a local folder';
   String get connectNas =>
       _es ? 'Agregá un servidor o carpeta' : 'Add a server or folder';
   String get connectNasHint => _es
-      ? 'NAS por SMB/FTP, o música local desde Files / En mi iPhone.'
-      : 'NAS over SMB/FTP, or local music from Files / On My iPhone.';
+      ? 'NAS por SMB/FTP, o música local de este dispositivo.'
+      : 'NAS over SMB/FTP, or local music on this device.';
   String get localHistory => _es ? 'Historial local' : 'Local history';
   String historyReady(int count) => _es
       ? '$count eventos listos para un Wrapped futuro'
@@ -113,7 +145,28 @@ class AppStrings {
       : 'Prefetches upcoming tracks for mobile networks';
   String get settingsPlayback => _es ? 'Reproducción' : 'Playback';
   String get settingsLibrary => _es ? 'Biblioteca' : 'Library';
+  String get settingsIntegrations =>
+      _es ? 'Integraciones' : 'Integrations';
   String get settingsAbout => _es ? 'Acerca de' : 'About';
+  String get discordRichPresence =>
+      _es ? 'Discord Rich Presence' : 'Discord Rich Presence';
+  String get discordRichPresenceHint => _es
+      ? 'Muestra en Discord lo que estás escuchando (Windows; Discord abierto)'
+      : 'Shows what you’re listening to on Discord (Windows; Discord open)';
+  String get discordApplicationId =>
+      _es ? 'Application ID de Discord' : 'Discord Application ID';
+  String get discordApplicationIdHint => _es
+      ? 'Creá una app en discord.com/developers y pegá el ID aquí'
+      : 'Create an app at discord.com/developers and paste the ID here';
+  String get discordEnabled => _es ? 'Activado' : 'Enabled';
+  String get discordDisabled => _es ? 'Desactivado' : 'Disabled';
+  String get discordNeedAppId => _es
+      ? 'Primero configurá el Application ID'
+      : 'Set the Application ID first';
+  String get discordSaved => _es ? 'Discord actualizado' : 'Discord updated';
+  String get discordNotSupported => _es
+      ? 'Rich Presence solo en escritorio'
+      : 'Rich Presence is desktop-only';
   String get appVersion => _es ? 'Versión' : 'Version';
   String get openmptSupport => _es ? 'Soporte OpenMPT' : 'OpenMPT support';
   String get openmptHint => _es
@@ -145,6 +198,28 @@ class AppStrings {
   String get viewOscilloscopeModuleHint => _es
       ? 'Una pista/canal del módulo = un osciloscopio independiente'
       : 'One module channel/track = one independent oscilloscope';
+  String get playerMenu => _es ? 'Más' : 'More';
+  String get shareToStories =>
+      _es ? 'Compartir en historias' : 'Share to Stories';
+  String get shareToStoriesHint => _es
+      ? 'Carátula, título y artista en Instagram'
+      : 'Cover, title and artist on Instagram';
+  String get playerOptions => _es ? 'Opciones' : 'Options';
+  String get playerOptionsHint => _es
+      ? 'Vista del reproductor: original u osciloscopio'
+      : 'Player view: artwork or oscilloscope';
+  String get storiesAppIdMissing => _es
+      ? 'Falta configurar el App ID de Meta para Historias'
+      : 'The Meta App ID for Stories is not configured';
+  String get storiesInstagramMissing => _es
+      ? 'Instagram no está instalado'
+      : 'Instagram is not installed';
+  String get storiesNothingPlaying => _es
+      ? 'No hay nada en reproducción para compartir'
+      : 'Nothing is playing to share';
+  String get storiesShareFailed => _es
+      ? 'No se pudo compartir en historias'
+      : 'Could not share to Stories';
   String get clearCache => _es ? 'Limpiar caché' : 'Clear cache';
   String get clearCacheHint => _es
       ? 'Cola descargada, WAV de módulos y carátulas'

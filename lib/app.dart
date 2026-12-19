@@ -8,6 +8,7 @@ import 'package:provider/provider.dart';
 
 import 'l10n/app_strings.dart';
 import 'screens/shell_screen.dart';
+import 'services/discord_rich_presence.dart';
 import 'services/player_controller.dart';
 import 'state/app_state.dart';
 import 'theme/app_theme.dart';
@@ -44,24 +45,27 @@ class _NazrinAppState extends State<NazrinApp> with WidgetsBindingObserver {
 
   Future<void> _bootstrapPlayer() async {
     await _player.initialize();
+    await DiscordRichPresence.instance.attach(_player);
   }
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Windows minimize often reports [hidden], not only paused/inactive.
     if (state == AppLifecycleState.inactive ||
         state == AppLifecycleState.paused ||
+        state == AppLifecycleState.hidden ||
         state == AppLifecycleState.detached) {
       _player.onAppBackgrounded();
     }
     if (state == AppLifecycleState.resumed) {
       _player.onAppResumed();
-      unawaited(_player.refreshCovers());
     }
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    unawaited(DiscordRichPresence.instance.dispose());
     unawaited(_player.persistSession());
     _player.dispose();
     super.dispose();

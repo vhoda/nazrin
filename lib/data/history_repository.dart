@@ -7,9 +7,25 @@ class HistoryRepository {
 
   final AppDatabase _database;
 
+  static const int _maxRows = 2000;
+
   Future<void> record(PlaybackEvent event) async {
     final db = await _database.database;
     await db.insert('playback_history', event.toMap()..remove('id'));
+    // Keep the table bounded so long sessions don't bloat SQLite forever.
+    try {
+      await db.rawDelete(
+        '''
+        DELETE FROM playback_history
+        WHERE id NOT IN (
+          SELECT id FROM playback_history
+          ORDER BY played_at DESC
+          LIMIT ?
+        )
+        ''',
+        [_maxRows],
+      );
+    } catch (_) {}
   }
 
   Future<List<PlaybackEvent>> recent({int limit = 40}) async {

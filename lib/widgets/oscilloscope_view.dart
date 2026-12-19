@@ -9,10 +9,7 @@ import '../services/openmpt/openmpt_player.dart';
 import '../theme/app_theme.dart';
 
 /// Oscilloscope fed from mpv PCM and/or OpenMPT channel scopes.
-///
-/// Non-modules: master stereo (L/R).
-/// Modules: tracker-style squares per channel (tap = mute). Waves come from
-/// OpenMPT per-channel VU — never a copy of the final stereo mix.
+/// Hard-capped at **10 fps** to keep GPU/CPU low on long sessions.
 class OscilloscopeView extends StatefulWidget {
   const OscilloscopeView({
     super.key,
@@ -43,6 +40,9 @@ class OscilloscopeView extends StatefulWidget {
 
 class _OscilloscopeViewState extends State<OscilloscopeView>
     with SingleTickerProviderStateMixin {
+  static const _paintInterval = Duration(milliseconds: 100); // 10 fps
+  static const _maxPoints = 64;
+
   StreamSubscription<PcmFrame>? _pcmSub;
   StreamSubscription<ModuleChannelScopes>? _scopeSub;
   Ticker? _ticker;
@@ -52,6 +52,7 @@ class _OscilloscopeViewState extends State<OscilloscopeView>
   List<bool> _muted = const [];
   List<double> _vu = const [];
   bool _dirty = false;
+  int _paintGen = 0;
 
   int get _laneCount {
     if (!widget.moduleMode) return 2;
@@ -86,40 +87,32 @@ class _OscilloscopeViewState extends State<OscilloscopeView>
   }
 
   void _listen() {
+    var lastPaint = Duration.zero;
+    _ticker = createTicker((elapsed) {
+      if (!_dirty || !mounted) return;
+      if (elapsed - lastPaint < _paintInterval) return;
+      lastPaint = elapsed;
+      _dirty = false;
+      _paintGen++;
+      setState(() {});
+    })
+      ..start();
+
     if (widget.moduleMode && widget.moduleScopes != null) {
       final seed = widget.latestScopes;
       if (seed != null) {
         _applySnap(seed);
       } else if (_waves.isEmpty) {
-        _waves = List.generate(_laneCount, (_) => Float32List(96));
+        _waves = List.generate(_laneCount, (_) => Float32List(_maxPoints));
         _vu = List<double>.filled(_laneCount, 0);
       }
       _scopeSub = widget.moduleScopes!.listen((snap) {
         if (!mounted) return;
         _applySnap(snap);
       });
-      // Steady ~12 fps paint — avoids flood of setState from the pump.
-      var lastPaint = Duration.zero;
-      _ticker = createTicker((elapsed) {
-        if (!_dirty || !mounted) return;
-        if (elapsed - lastPaint < const Duration(milliseconds: 80)) return;
-        lastPaint = elapsed;
-        _dirty = false;
-        setState(() {});
-      })
-        ..start();
       return;
     }
 
-    var lastPaint = Duration.zero;
-    _ticker = createTicker((elapsed) {
-      if (!_dirty || !mounted) return;
-      if (elapsed - lastPaint < const Duration(milliseconds: 80)) return;
-      lastPaint = elapsed;
-      _dirty = false;
-      setState(() {});
-    })
-      ..start();
     _pcmSub = widget.pcm.listen(_ingestStereo);
   }
 
@@ -134,12 +127,13 @@ class _OscilloscopeViewState extends State<OscilloscopeView>
     final ch = math.max(1, frame.channels);
     final per = frame.samplesPerChannel;
     if (per <= 0) return;
-    final step = math.max(1, per ~/ 160);
-    final left = <double>[];
-    final right = <double>[];
-    for (var i = 0; i < per; i += step) {
-      left.add(frame.samples[i * ch]);
-      right.add(ch > 1 ? frame.samples[i * ch + 1] : frame.samples[i * ch]);
+    final step = math.max(1, per ~/ _maxPoints);
+    final left = List<double>.filled(_maxPoints, 0, growable: false);
+    final right = List<double>.filled(_maxPoints, 0, growable: false);
+    var o = 0;
+    for (var i = 0; i < per && o < _maxPoints; i += step, o++) {
+      left[o] = frame.samples[i * ch];
+      right[o] = ch > 1 ? frame.samples[i * ch + 1] : frame.samples[i * ch];
     }
     _left = left;
     _right = right;
@@ -156,25 +150,32 @@ class _OscilloscopeViewState extends State<OscilloscopeView>
 
   @override
   Widget build(BuildContext context) {
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(widget.borderRadius),
-      child: ColoredBox(
-        color: const Color(0xFF0E0E10),
-        child: SizedBox(
-          width: widget.size,
-          height: widget.size,
-          child: widget.moduleMode
-              ? _ModuleChannelGrid(
-                  laneCount: _laneCount,
-                  waves: _waves,
-                  muted: _muted,
-                  vu: _vu,
-                  onToggleMute: widget.onToggleMute,
-                )
-              : CustomPaint(
-                  painter: _ScopePainter(left: _left, right: _right),
-                  size: Size(widget.size, widget.size),
-                ),
+    return RepaintBoundary(
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(widget.borderRadius),
+        child: ColoredBox(
+          color: const Color(0xFF0E0E10),
+          child: SizedBox(
+            width: widget.size,
+            height: widget.size,
+            child: widget.moduleMode
+                ? _ModuleChannelGrid(
+                    laneCount: _laneCount,
+                    waves: _waves,
+                    muted: _muted,
+                    vu: _vu,
+                    paintGen: _paintGen,
+                    onToggleMute: widget.onToggleMute,
+                  )
+                : CustomPaint(
+                    painter: _ScopePainter(
+                      left: _left,
+                      right: _right,
+                      paintGen: _paintGen,
+                    ),
+                    size: Size(widget.size, widget.size),
+                  ),
+          ),
         ),
       ),
     );
@@ -187,6 +188,7 @@ class _ModuleChannelGrid extends StatelessWidget {
     required this.waves,
     required this.muted,
     required this.vu,
+    required this.paintGen,
     required this.onToggleMute,
   });
 
@@ -194,6 +196,7 @@ class _ModuleChannelGrid extends StatelessWidget {
   final List<Float32List> waves;
   final List<bool> muted;
   final List<double> vu;
+  final int paintGen;
   final ValueChanged<int>? onToggleMute;
 
   @override
@@ -229,6 +232,7 @@ class _ModuleChannelGrid extends StatelessWidget {
                     samples: i < waves.length ? waves[i] : null,
                     muted: i < muted.length ? muted[i] : false,
                     vu: i < vu.length ? vu[i] : 0,
+                    paintGen: paintGen,
                     onTap: onToggleMute == null ? null : () => onToggleMute!(i),
                   ),
                 ),
@@ -246,6 +250,7 @@ class _ChannelPad extends StatelessWidget {
     required this.samples,
     required this.muted,
     required this.vu,
+    required this.paintGen,
     required this.onTap,
   });
 
@@ -253,6 +258,7 @@ class _ChannelPad extends StatelessWidget {
   final Float32List? samples;
   final bool muted;
   final double vu;
+  final int paintGen;
   final VoidCallback? onTap;
 
   @override
@@ -307,6 +313,7 @@ class _ChannelPad extends StatelessWidget {
                       painter: _ChannelPainter(
                         samples: samples ?? Float32List(0),
                         color: const Color(0xFF5CFF6A),
+                        paintGen: paintGen,
                       ),
                     ),
                   ),
@@ -335,10 +342,15 @@ class _ChannelPad extends StatelessWidget {
 }
 
 class _ChannelPainter extends CustomPainter {
-  _ChannelPainter({required this.samples, required this.color});
+  _ChannelPainter({
+    required this.samples,
+    required this.color,
+    required this.paintGen,
+  });
 
   final Float32List samples;
   final Color color;
+  final int paintGen;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -346,13 +358,15 @@ class _ChannelPainter extends CustomPainter {
     final amp = size.height * 0.42;
     final grid = Paint()
       ..color = Colors.white.withValues(alpha: 0.06)
-      ..strokeWidth = 1;
+      ..strokeWidth = 1
+      ..isAntiAlias = false;
     canvas.drawLine(Offset(0, midY), Offset(size.width, midY), grid);
 
     if (samples.length < 2) return;
     final path = Path();
+    final last = samples.length - 1;
     for (var i = 0; i < samples.length; i++) {
-      final x = i / (samples.length - 1) * size.width;
+      final x = i / last * size.width;
       final y = midY + samples[i].clamp(-1.0, 1.0) * amp;
       if (i == 0) {
         path.moveTo(x, y);
@@ -363,21 +377,26 @@ class _ChannelPainter extends CustomPainter {
     final paint = Paint()
       ..color = color
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.2
-      ..strokeJoin = StrokeJoin.round
-      ..isAntiAlias = true;
+      ..strokeWidth = 1.1
+      ..isAntiAlias = false;
     canvas.drawPath(path, paint);
   }
 
   @override
-  bool shouldRepaint(covariant _ChannelPainter oldDelegate) => true;
+  bool shouldRepaint(covariant _ChannelPainter oldDelegate) =>
+      oldDelegate.paintGen != paintGen;
 }
 
 class _ScopePainter extends CustomPainter {
-  _ScopePainter({required this.left, required this.right});
+  _ScopePainter({
+    required this.left,
+    required this.right,
+    required this.paintGen,
+  });
 
   final List<double> left;
   final List<double> right;
+  final int paintGen;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -385,14 +404,16 @@ class _ScopePainter extends CustomPainter {
     final amp = size.height * 0.38;
     final grid = Paint()
       ..color = Colors.white.withValues(alpha: 0.06)
-      ..strokeWidth = 1;
+      ..strokeWidth = 1
+      ..isAntiAlias = false;
     canvas.drawLine(Offset(0, midY), Offset(size.width, midY), grid);
 
     void drawWave(List<double> samples, Color color, double yOffset) {
       if (samples.length < 2) return;
       final path = Path();
+      final last = samples.length - 1;
       for (var i = 0; i < samples.length; i++) {
-        final x = i / (samples.length - 1) * size.width;
+        final x = i / last * size.width;
         final y = midY + yOffset + samples[i].clamp(-1.0, 1.0) * amp * 0.45;
         if (i == 0) {
           path.moveTo(x, y);
@@ -403,9 +424,8 @@ class _ScopePainter extends CustomPainter {
       final paint = Paint()
         ..color = color
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 1.6
-        ..strokeJoin = StrokeJoin.round
-        ..isAntiAlias = true;
+        ..strokeWidth = 1.4
+        ..isAntiAlias = false;
       canvas.drawPath(path, paint);
     }
 
@@ -414,5 +434,6 @@ class _ScopePainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant _ScopePainter oldDelegate) => true;
+  bool shouldRepaint(covariant _ScopePainter oldDelegate) =>
+      oldDelegate.paintGen != paintGen;
 }
