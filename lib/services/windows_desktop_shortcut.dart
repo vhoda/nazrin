@@ -2,7 +2,7 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
-/// Creates `%USERPROFILE%\Desktop\Nazrin.lnk` on first Windows launch.
+/// Creates or refreshes `%USERPROFILE%\Desktop\Nazrin.lnk` on Windows launch.
 class WindowsDesktopShortcut {
   WindowsDesktopShortcut._();
 
@@ -12,8 +12,6 @@ class WindowsDesktopShortcut {
       final userProfile = Platform.environment['USERPROFILE'];
       if (userProfile == null || userProfile.isEmpty) return;
       final linkPath = p.join(userProfile, 'Desktop', 'Nazrin.lnk');
-      final linkFile = File(linkPath);
-      if (await linkFile.exists()) return;
 
       final exe = Platform.resolvedExecutable;
       final workDir = p.dirname(exe);

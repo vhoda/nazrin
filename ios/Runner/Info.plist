@@ -22,6 +22,8 @@
 	<true/>
 	<key>NSDocumentsFolderUsageDescription</key>
 	<string>Nazrin usa carpetas locales para reproducir tu música sin un servidor.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>Nazrin usa una foto del carrete como fondo de la historia, sin cambiar el sticker de la canción.</string>
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_smb._tcp</string>

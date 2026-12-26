@@ -7,6 +7,15 @@ import 'package:material_ui/material_ui.dart';
 
 import '../theme/app_theme.dart';
 
+/// How a camera-roll photo fills the 9:16 Stories background.
+enum StoryBackgroundFit {
+  /// Show the whole photo, with dark bars if needed.
+  normal,
+
+  /// Crop and zoom so the photo fills the story.
+  enlarged,
+}
+
 /// Public data for a Stories card: only cover, title and artist.
 class StoryCardData {
   const StoryCardData({
@@ -74,6 +83,54 @@ class StoryShareCard {
       );
       cover.dispose();
     }
+
+    return _encode(
+      recorder,
+      backgroundSize.width.toInt(),
+      backgroundSize.height.toInt(),
+    );
+  }
+
+  /// 9:16 background from a photo picked on the phone. Throws if it cannot decode.
+  static Future<Uint8List> renderPhotoBackground(
+    Uint8List photoBytes, {
+    required StoryBackgroundFit fit,
+  }) async {
+    final photo = await _decode(photoBytes, targetWidth: 1440);
+    if (photo == null) {
+      throw StateError('story photo decode failed');
+    }
+    final full = Offset.zero & backgroundSize;
+    final recorder = ui.PictureRecorder();
+    final canvas = Canvas(recorder, full);
+    canvas.drawRect(full, Paint()..color = AppTheme.missingCover);
+
+    if (fit == StoryBackgroundFit.enlarged) {
+      canvas.drawImageRect(
+        photo,
+        _centerCrop(photo, backgroundSize),
+        full,
+        Paint()..filterQuality = FilterQuality.high,
+      );
+    } else {
+      final fitted = _containRect(photo, backgroundSize);
+      canvas.drawImageRect(
+        photo,
+        Rect.fromLTWH(
+          0,
+          0,
+          photo.width.toDouble(),
+          photo.height.toDouble(),
+        ),
+        fitted,
+        Paint()..filterQuality = FilterQuality.high,
+      );
+    }
+    canvas.drawRect(
+      full,
+      Paint()..color = Colors.black.withValues(alpha: 0.18),
+    );
+    photo.dispose();
 
     return _encode(
       recorder,
@@ -356,6 +413,20 @@ class StoryShareCard {
     final sw = target.width / scale;
     final sh = target.height / scale;
     return Rect.fromLTWH((iw - sw) / 2, (ih - sh) / 2, sw, sh);
+  }
+
+  static Rect _containRect(ui.Image image, Size target) {
+    final iw = image.width.toDouble();
+    final ih = image.height.toDouble();
+    final scale = math.min(target.width / iw, target.height / ih);
+    final dw = iw * scale;
+    final dh = ih * scale;
+    return Rect.fromLTWH(
+      (target.width - dw) / 2,
+      (target.height - dh) / 2,
+      dw,
+      dh,
+    );
   }
 
   static Future<Uint8List> _encode(

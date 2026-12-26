@@ -32,12 +32,17 @@ class InstagramStoryShare {
   static bool get isSupported => !kIsWeb && Platform.isIOS;
 
   /// [detail] explains why the audio was dropped (sharedWithoutAudio).
-  static Future<({StoryShareResult result, String? detail})> shareNowPlaying(
+  static Future<({StoryShareResult result, String? detail, bool backgroundFallback})>
+      shareNowPlaying(
     PlayerController player, {
     bool withAudio = true,
+    Uint8List? customBackground,
+    StoryBackgroundFit photoFit = StoryBackgroundFit.enlarged,
   }) async {
-    ({StoryShareResult result, String? detail}) only(StoryShareResult r) =>
-        (result: r, detail: null);
+    ({StoryShareResult result, String? detail, bool backgroundFallback}) only(
+      StoryShareResult r,
+    ) =>
+        (result: r, detail: null, backgroundFallback: false);
 
     if (!isSupported) return only(StoryShareResult.failed);
     final appId = facebookAppId.trim();
@@ -63,7 +68,22 @@ class InstagramStoryShare {
         coverBytes: cover,
         formatBadge: (isModule || cover == null) ? player.formatBadge : null,
       );
-      final background = await StoryShareCard.renderBackground(data);
+      var backgroundFallback = false;
+      late final Uint8List background;
+      if (customBackground != null && customBackground.isNotEmpty) {
+        try {
+          background = await StoryShareCard.renderPhotoBackground(
+            customBackground,
+            fit: photoFit,
+          );
+        } catch (e) {
+          debugPrint('Stories custom background failed: $e');
+          background = await StoryShareCard.renderBackground(data);
+          backgroundFallback = true;
+        }
+      } else {
+        background = await StoryShareCard.renderBackground(data);
+      }
       final sticker = await StoryShareCard.renderSticker(data);
 
       // Audio is optional: on failure the story falls back to a still image.
@@ -93,8 +113,18 @@ class InstagramStoryShare {
         if (video != null) 'videoPath': video.path,
       });
       if (opened != true) return only(StoryShareResult.instagramMissing);
-      if (!withAudio || video != null) return only(StoryShareResult.shared);
-      return (result: StoryShareResult.sharedWithoutAudio, detail: audioError);
+      if (!withAudio || video != null) {
+        return (
+          result: StoryShareResult.shared,
+          detail: null,
+          backgroundFallback: backgroundFallback,
+        );
+      }
+      return (
+        result: StoryShareResult.sharedWithoutAudio,
+        detail: audioError,
+        backgroundFallback: backgroundFallback,
+      );
     } on PlatformException catch (e) {
       if (e.code == 'instagram_missing') {
         return only(StoryShareResult.instagramMissing);

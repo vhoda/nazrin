@@ -24,6 +24,7 @@ class QueuePrefetchService {
   final ServerRepository _servers;
   final FtpBrowserService _ftp;
   final Map<String, String> _ready = {};
+  final Map<String, Future<File>> _inflight = {};
   Directory? _root;
   int _generation = 0;
   static const int _maxReady = 12;
@@ -49,7 +50,18 @@ class QueuePrefetchService {
     return null;
   }
 
-  Future<File> ensureLocal(TrackItem track) => _ensureCached(track);
+  Future<File> ensureLocal(TrackItem track) {
+    final key = _key(track);
+    final pending = _inflight[key];
+    if (pending != null) return pending;
+    final future = _ensureCached(track);
+    _inflight[key] = future;
+    return future.whenComplete(() {
+      if (identical(_inflight[key], future)) {
+        _inflight.remove(key);
+      }
+    });
+  }
 
   Future<void> prefetchUpcoming({
     required List<TrackItem> queue,
@@ -57,30 +69,42 @@ class QueuePrefetchService {
     int count = 2,
     int behind = 0,
   }) async {
-    final gen = ++_generation;
     if (queue.isEmpty || currentIndex < 0) return;
     final targets = <TrackItem>[];
-    final keepKeys = <String>{};
     // Previous window (for skip-back).
     for (var i = behind; i >= 1; i--) {
       final prev = currentIndex - i;
       if (prev < 0) continue;
       targets.add(queue[prev]);
-      keepKeys.add(_key(queue[prev]));
     }
     // Current + upcoming.
     for (var i = 0; i <= count; i++) {
       final next = currentIndex + i;
       if (next >= queue.length) break;
       targets.add(queue[next]);
-      keepKeys.add(_key(queue[next]));
     }
+    await prefetchTracks(targets);
+  }
+
+  /// Cache the given tracks (current, previous and the real next ones).
+  /// Used for directory order and shuffle order on remote servers.
+  /// [keep] stays on disk even if it is not downloaded again (the playing file).
+  Future<void> prefetchTracks(
+    List<TrackItem> tracks, {
+    List<TrackItem> keep = const [],
+  }) async {
+    final gen = ++_generation;
+    if (tracks.isEmpty && keep.isEmpty) return;
+    final keepKeys = <String>{
+      for (final track in tracks) _key(track),
+      for (final track in keep) _key(track),
+    };
     // Drop files outside the sliding window so disk/RAM don't grow for hours.
     await _pruneExcept(keepKeys);
-    for (final track in targets) {
+    for (final track in tracks) {
       if (gen != _generation) return;
       try {
-        await _ensureCached(track);
+        await ensureLocal(track);
       } catch (_) {
         // Prefetch is best-effort.
       }
@@ -129,8 +153,10 @@ class QueuePrefetchService {
     }
     final password = await _servers.passwordFor(server.id);
     final dir = await _dir();
-    final safeName =
-        '${track.serverId}_${p.basename(track.path).replaceAll(RegExp(r'[^\w\.\-]'), '_')}';
+    // Full path in the name: album rips reuse 01.flac / 02.ogg across folders.
+    final pathKey = track.path.replaceAll(RegExp(r'[^\w\.\-]+'), '_');
+    final base = p.basename(track.path).replaceAll(RegExp(r'[^\w\.\-]'), '_');
+    final safeName = '${track.serverId}_${pathKey}_$base';
     final file = File(p.join(dir.path, safeName));
     final part = File('${file.path}.part');
 

@@ -141,8 +141,8 @@ class AppStrings {
       : 'Follows the phone language (ES / EN)';
   String get prefetch => _es ? 'Caché de cola' : 'Queue cache';
   String get prefetchHint => _es
-      ? 'Precarga las siguientes pistas para redes móviles'
-      : 'Prefetches upcoming tracks for mobile networks';
+      ? 'Siempre activa en SMB, FTP y HTTPS: precarga las siguientes pistas del directorio o del aleatorio, también con datos móviles. Las carpetas locales no la necesitan.'
+      : 'Always on for SMB, FTP and HTTPS: prefetches the next directory or shuffle tracks, including on mobile data. Local folders do not need it.';
   String get settingsPlayback => _es ? 'Reproducción' : 'Playback';
   String get settingsLibrary => _es ? 'Biblioteca' : 'Library';
   String get settingsIntegrations =>
@@ -237,6 +237,35 @@ class AppStrings {
   String get storiesShareFailed => _es
       ? 'No se pudo compartir en historias'
       : 'Could not share to Stories';
+  String get storyBackgroundTitle =>
+      _es ? 'Fondo de la historia' : 'Story background';
+  String get storyBackgroundCover =>
+      _es ? 'Carátula de la canción' : 'Song cover';
+  String get storyBackgroundCoverHint => _es
+      ? 'El fondo actual, con la carátula desenfocada'
+      : 'The current look, with the blurred cover';
+  String get storyBackgroundPhoto =>
+      _es ? 'Foto del carrete' : 'Photo from the library';
+  String get storyBackgroundPhotoHint => _es
+      ? 'Elegí una imagen del teléfono; la canción sigue como sticker'
+      : 'Pick a photo from the phone; the song stays as a sticker';
+  String get storyPhotoFitTitle =>
+      _es ? 'Cómo mostrar la foto' : 'How to show the photo';
+  String get storyPhotoFitNormal => _es ? 'Imagen normal' : 'Normal image';
+  String get storyPhotoFitNormalHint => _es
+      ? 'Se ve la foto completa, sin recortar'
+      : 'Shows the whole photo, without cropping';
+  String get storyPhotoFitEnlarged =>
+      _es ? 'Imagen ampliada' : 'Enlarged image';
+  String get storyPhotoFitEnlargedHint => _es
+      ? 'Llena la historia, recortando los bordes'
+      : 'Fills the story and crops the edges';
+  String get storyPhotoPickFailed => _es
+      ? 'No se pudo usar esa foto; se usará la carátula'
+      : 'Could not use that photo; the cover will be used';
+  String get storyBackgroundFallback => _es
+      ? 'No se pudo usar la foto; la historia salió con la carátula'
+      : 'Could not use the photo; the story used the cover';
   String get clearCache => _es ? 'Limpiar caché' : 'Clear cache';
   String get clearCacheHint => _es
       ? 'Cola descargada, WAV de módulos y carátulas'

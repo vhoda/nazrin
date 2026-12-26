@@ -12,7 +12,7 @@ UI texts follow the device language: **Spanish** or **English**.
 - Tracker modules through **libopenmpt** (`xm`, `it`, `s3m`, `mod`, …) and chip formats (`vgm`, …) when the bundled FFmpeg build can demux them. Module sample rate is configurable.
 - Player views: original artwork or a live **oscilloscope** (stereo master; one scope per channel for modules).
 - Format pill (`.xm`, `.flac`, …) in the footer and as placeholder when there is no cover art.
-- Queue prefetch cache for the next tracks (mobile-friendly).
+- Queue prefetch cache for the next tracks on remote servers (SMB/FTP/HTTPS), in directory or shuffle order. Required for mobile data; local folders skip it.
 
 ### Library
 
@@ -26,6 +26,7 @@ UI texts follow the device language: **Spanish** or **English**.
 
 - In *Now Playing*, the 3-line menu has **Share to Stories** and **Options** (player view).
 - The card follows the Apple Music look: the cover blurred as 9:16 background plus a card with cover, title and artist. Nothing else from the player is exposed.
+- After *Image only* or *With audio*, Nazrin asks whether to keep the cover or use a photo from the library as background (normal or enlarged). The song card stays as the sticker. If the photo cannot be used, the cover background is restored.
 - Modules and files without art show the format pill on the card.
 - Needs Instagram installed. The Meta App ID lives in `InstagramStoryShare.facebookAppId` (`lib/services/instagram_story_share.dart`).
 
@@ -48,13 +49,9 @@ flutter run -d windows
 
 ## iOS IPA
 
-Both flows produce an **unsigned** IPA to sideload (SideStore, etc.).
+GitHub Actions is disabled and is no longer used. Build the **unsigned** IPA on Windows with xcross (SideStore, etc.).
 
-### Option A: GitHub Actions (macOS)
-
-Push to `main`/`master` or run the **iOS IPA** workflow, then download the `Nazrin-ipa` artifact.
-
-### Option B: Windows with xcross (no Mac, no Apple ID)
+### Windows with xcross (no Mac, no Apple ID)
 
 Requirements: xcross with Swift, LLVM and the Darwin SDK extracted from an `Xcode.xip`, plus `unzip` and `lipo` on `PATH`.
 

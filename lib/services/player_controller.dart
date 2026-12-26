@@ -380,8 +380,8 @@ class PlayerController extends ChangeNotifier {
       await player.setCache(
         const CacheSettings(
           mode: Cache.yes,
-          secs: Duration(seconds: 20),
-          onDisk: false,
+          secs: Duration(seconds: 45),
+          onDisk: true,
           pause: true,
           pauseWait: Duration(milliseconds: 400),
           pauseInitial: false,
@@ -389,9 +389,9 @@ class PlayerController extends ChangeNotifier {
       );
       await player.setDemuxer(
         const DemuxerSettings(
-          maxBytes: 12 * 1024 * 1024,
-          maxBackBytes: 2 * 1024 * 1024,
-          readahead: Duration(seconds: 6),
+          maxBytes: 24 * 1024 * 1024,
+          maxBackBytes: 4 * 1024 * 1024,
+          readahead: Duration(seconds: 8),
         ),
       );
     } catch (_) {}
@@ -427,8 +427,8 @@ class PlayerController extends ChangeNotifier {
     await _player!.setCache(
       const CacheSettings(
         mode: Cache.yes,
-        secs: Duration(seconds: 20),
-        onDisk: false,
+        secs: Duration(seconds: 45),
+        onDisk: true,
         pause: true,
         pauseWait: Duration(milliseconds: 400),
         pauseInitial: false,
@@ -436,9 +436,9 @@ class PlayerController extends ChangeNotifier {
     );
     await _player!.setDemuxer(
       const DemuxerSettings(
-        maxBytes: 12 * 1024 * 1024,
-        maxBackBytes: 2 * 1024 * 1024,
-        readahead: Duration(seconds: 6),
+        maxBytes: 24 * 1024 * 1024,
+        maxBackBytes: 4 * 1024 * 1024,
+        readahead: Duration(seconds: 8),
       ),
     );
 
@@ -1279,14 +1279,14 @@ class PlayerController extends ChangeNotifier {
         final path = media.extras?['path']?.toString();
         if (path != null && path.isNotEmpty) loaded.add(path);
       }
-      final upcoming = _upcomingQueueIndices(limit: 2);
+      final upcoming = _upcomingQueueIndices(limit: 3);
       for (final nextIdx in upcoming) {
         if (gen != _playGeneration) return;
         final track = queue[nextIdx];
         if (needsWavTranscode(track.path)) break;
         if (loaded.contains(track.path)) continue;
-        unawaited(_warmHttpsStream(track, bytes: 262144));
-        final media = await _mediaFor(track);
+        unawaited(_warmHttpsStream(track, bytes: 524288));
+        final media = await _mediaFor(track, preferCache: true);
         if (gen != _playGeneration) return;
         await _player!.add(media);
         loaded.add(track.path);
@@ -1305,10 +1305,10 @@ class PlayerController extends ChangeNotifier {
         if (pl.index <= 0 || pl.items.length <= 1) break;
         await player.remove(0);
       }
-      // Cap total playlist size (current + 2 ahead).
+      // Cap total playlist size (current + 3 ahead).
       for (var guard = 0; guard < 8; guard++) {
         final pl = player.state.playback.playlist;
-        final maxLen = pl.index + 1 + 2;
+        final maxLen = pl.index + 1 + 3;
         if (pl.items.length <= maxLen) break;
         await player.remove(pl.items.length - 1);
       }
@@ -1347,7 +1347,7 @@ class PlayerController extends ChangeNotifier {
     unawaited(_pushMediaSession());
   }
 
-  Future<Media> _mediaFor(TrackItem track) async {
+  Future<Media> _mediaFor(TrackItem track, {bool preferCache = false}) async {
     late final Uri uri;
     var resolved = track;
 
@@ -1367,6 +1367,20 @@ class PlayerController extends ChangeNotifier {
         if (server.isLocal) {
           final local = await _prefetch.ensureLocal(track);
           uri = Uri.file(local.path);
+        } else if (preferCache && !server.isHttps) {
+          // Next OGG/FLAC must be a finished local file. Streaming the second
+          // remote hop is what stopped playback after the first advance.
+          try {
+            final local = await _prefetch.ensureLocal(track);
+            uri = Uri.file(local.path);
+          } catch (_) {
+            final password = await _servers.passwordFor(server.id);
+            uri = await _uriBuilder.build(
+              server: server,
+              password: password,
+              track: track,
+            );
+          }
         } else {
           final password = await _servers.passwordFor(server.id);
           uri = await _uriBuilder.build(
@@ -1398,7 +1412,7 @@ class PlayerController extends ChangeNotifier {
   void _startBufferWindow() {
     _bufferWindowTick?.cancel();
     // Sliding window while playing only — less often to limit RAM/CPU.
-    _bufferWindowTick = Timer.periodic(const Duration(seconds: 45), (_) {
+    _bufferWindowTick = Timer.periodic(const Duration(seconds: 10), (_) {
       if (_player == null || !playing) return;
       if (queue.isEmpty || index < 0) return;
       unawaited(_prefetchAround());
@@ -1411,7 +1425,10 @@ class PlayerController extends ChangeNotifier {
     _bufferWindowTick = null;
   }
 
-  /// Sliding cache window around [index]: current + next (keeps skip-ahead).
+  /// Sliding cache window around [index]: current + the real next tracks.
+  /// Directory order and shuffle both prefetch the tracks that will play next.
+  /// Local folders skip downloads; remote SMB/FTP/HTTPS keep this cache so
+  /// playback can continue on mobile data or unstable networks.
   Future<void> _prefetchAround() async {
     // Drop cover RAM for tracks far from the playhead (large play-all queues).
     if (queue.length > 80) {
@@ -1427,29 +1444,39 @@ class PlayerController extends ChangeNotifier {
     if (i < 0 || i >= queue.length) return;
     final gen = ++_bufferWindowGen;
     final cur = queue[i];
+    final upcoming = _upcomingQueueIndices(limit: 3);
+    final previous = _previousQueueIndices(limit: 1);
+
+    if (cur.protocol == ServerProtocol.local) {
+      return;
+    }
 
     if (cur.protocol == ServerProtocol.https) {
       Future<void> warmAt(int qi, int bytes) async {
         if (gen != _bufferWindowGen) return;
         if (qi < 0 || qi >= queue.length) return;
-        final track = queue[qi];
-        // HTTPS covers = Image.network URL; no byte prefetch here.
-        await _warmHttpsStream(track, bytes: bytes);
+        await _warmHttpsStream(queue[qi], bytes: bytes);
       }
 
-      // Tight window: current + next 1 (was 3× warm → RAM climb over hours).
-      await warmAt(i, 393216); // ~384 KB
-      if (gen != _bufferWindowGen) return;
-      await warmAt(i + 1, 196608); // ~192 KB
+      await warmAt(i, 1048576); // ~1 MB current
+      for (final next in upcoming) {
+        if (gen != _bufferWindowGen) return;
+        await warmAt(next, 786432); // ~768 KB next
+      }
       return;
     }
 
-    await _prefetch.prefetchUpcoming(
-      queue: queue,
-      currentIndex: i,
-      count: 2,
-      behind: 1,
+    // Do not re-download the track that is already streaming: that starved
+    // SMB/FTP while OGG/FLAC were still filling, and the third song never opened.
+    await _prefetch.prefetchTracks(
+      [
+        for (final next in upcoming) queue[next],
+        for (final prev in previous) queue[prev],
+      ],
+      keep: [cur],
     );
+    if (gen != _bufferWindowGen) return;
+    unawaited(_enqueueMpvAhead(_playGeneration));
   }
 
   Future<void> _warmHttpsStream(TrackItem track, {int bytes = 1048576}) async {
@@ -1753,6 +1780,24 @@ class PlayerController extends ChangeNotifier {
     for (var i = _shuffleCursor + 1;
         i < _shuffleOrder.length && out.length < limit;
         i++) {
+      out.add(_shuffleOrder[i]);
+    }
+    return out;
+  }
+
+  /// Previous indices for skip-back cache. Does not move the shuffle cursor.
+  List<int> _previousQueueIndices({required int limit}) {
+    if (queue.isEmpty || index < 0 || limit <= 0) return const [];
+    if (!shuffle) {
+      final out = <int>[];
+      for (var i = index - 1; i >= 0 && out.length < limit; i--) {
+        out.add(i);
+      }
+      return out;
+    }
+    _syncShuffleCursor(preferIndex: index);
+    final out = <int>[];
+    for (var i = _shuffleCursor - 1; i >= 0 && out.length < limit; i--) {
       out.add(_shuffleOrder[i]);
     }
     return out;

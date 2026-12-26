@@ -18,6 +18,7 @@ import '../widgets/like_button.dart';
 import '../widgets/meta_placeholder.dart';
 import '../widgets/odometer_marquee.dart';
 import '../widgets/oscilloscope_view.dart';
+import '../widgets/story_background_sheet.dart';
 import '../widgets/top_toast.dart';
 import 'queue_screen.dart';
 
@@ -207,24 +208,42 @@ class NowPlayingScreen extends StatelessWidget {
   }) async {
     final s = AppStrings.of(context);
     await HapticFeedback.selectionClick();
-    if (withAudio && context.mounted) {
+    if (!context.mounted) return;
+    final background = await askStoryBackground(context);
+    if (background == null || !context.mounted) return;
+    if (withAudio) {
       TopToast.show(context, message: s.storiesPreparing, isError: false);
     }
     final outcome = await InstagramStoryShare.shareNowPlaying(
       player,
       withAudio: withAudio,
+      customBackground: background.photoBytes,
+      photoFit: background.fit,
     );
     final message = switch (outcome.result) {
-      StoryShareResult.shared => null,
-      StoryShareResult.sharedWithoutAudio =>
-        s.storiesSharedWithoutAudio(outcome.detail),
+      StoryShareResult.shared => outcome.backgroundFallback
+          ? s.storyBackgroundFallback
+          : null,
+      StoryShareResult.sharedWithoutAudio => outcome.backgroundFallback
+          ? '${s.storiesSharedWithoutAudio(outcome.detail)}. ${s.storyBackgroundFallback}'
+          : s.storiesSharedWithoutAudio(outcome.detail),
       StoryShareResult.appIdMissing => s.storiesAppIdMissing,
       StoryShareResult.instagramMissing => s.storiesInstagramMissing,
       StoryShareResult.nothingPlaying => s.storiesNothingPlaying,
       StoryShareResult.failed => s.storiesShareFailed,
     };
     if (message != null && context.mounted) {
-      TopToast.show(context, message: message);
+      TopToast.show(
+        context,
+        message: message,
+        isError: outcome.result != StoryShareResult.shared,
+      );
+    } else if (outcome.backgroundFallback && context.mounted) {
+      TopToast.show(
+        context,
+        message: s.storyBackgroundFallback,
+        isError: false,
+      );
     }
   }
 

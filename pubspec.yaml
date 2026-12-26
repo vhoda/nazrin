@@ -52,12 +52,15 @@ hooks:
 
 flutter_launcher_icons:
   ios: true
-  android: false
+  android: true
   windows:
     generate: true
     image_path: assets/brand/nazrin_icon.png
     icon_size: 256
   image_path: assets/brand/nazrin_icon.png
+  image_path_ios_dark_transparent: assets/brand/nazrin_icon.png
+  image_path_ios_tinted_grayscale: assets/brand/nazrin_icon.png
+  desaturate_tinted_to_grayscale_ios: true
   remove_alpha_ios: true
 
 flutter:

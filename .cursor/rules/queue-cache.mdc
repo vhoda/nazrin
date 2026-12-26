@@ -1,0 +1,26 @@
+---
+description: La caché de las siguientes pistas en redes remotas es esencial
+alwaysApply: true
+---
+
+# Caché de cola esencial
+
+En servidores remotos (SMB, FTP, FTPS, SFTP, HTTPS) Nazrin debe precargar las siguientes canciones. Esto es obligatorio en Windows, iOS y Android, también con datos móviles. Sin esa caché la reproducción se corta al terminar la pista actual.
+
+## Cuándo aplica
+
+- Directorio / Play all: cachear las siguientes pistas en orden de cola.
+- Aleatorio: cachear las siguientes pistas del orden shuffle real, no el índice secuencial.
+- Carpetas locales: no hace falta descargar; el archivo ya está en el dispositivo.
+
+## Qué no hacer
+
+- No quitar ni desactivar esta caché para ahorrar RAM o simplificar el código.
+- No precargar solo `index + 1` si el aleatorio está activo.
+- No tratar HTTPS como “sin caché de siguientes”: hay que calentar al menos la siguiente pista.
+- No volver a bajar la pista actual mientras ya se está reproduciendo por red.
+- No cachear solo por nombre de archivo: `01.flac` se repite entre carpetas.
+- La siguiente pista remota (sobre todo OGG/FLAC) debe entrar a mpv como archivo local ya completo.
+- No apagar `cache-on-disk` ni recortar el demuxer hasta el punto en que MP3 sigue y FLAC/OGG se detienen.
+
+Archivos clave: `lib/services/player_controller.dart` (`_prefetchAround`, `_enqueueMpvAhead`, `_upcomingQueueIndices`) y `lib/services/queue_prefetch_service.dart`.
