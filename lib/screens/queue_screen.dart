@@ -10,8 +10,10 @@ import '../services/audio_extensions.dart';
 import '../services/cover_art_service.dart';
 import '../services/player_controller.dart';
 import '../theme/app_theme.dart';
+import '../widgets/add_to_playlist_sheet.dart';
 import '../widgets/cover_placeholder.dart';
 import '../widgets/inset_group.dart';
+import '../widgets/like_button.dart';
 import '../widgets/playing_indicator.dart';
 
 class QueueScreen extends StatefulWidget {
@@ -209,20 +211,27 @@ class _QueueTileState extends State<_QueueTile> {
             ? '.${extensionOf(widget.track.path)}'
             : null,
       ),
-      trailing: widget.active
-          ? (widget.playing
-              ? const PlayingIndicator()
-              : const Icon(
-                  Icons.pause_rounded,
-                  color: AppTheme.playerPrimarySoft,
-                ))
-          : Text(
-              '${widget.index + 1}',
-              style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                    color: scheme.onSurfaceVariant,
-                  ),
-            ),
+      trailing: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          LikeButton(track: widget.track, size: 20),
+          widget.active
+              ? (widget.playing
+                  ? const PlayingIndicator()
+                  : const Icon(
+                      Icons.pause_rounded,
+                      color: AppTheme.playerPrimarySoft,
+                    ))
+              : Text(
+                  '${widget.index + 1}',
+                  style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                        color: scheme.onSurfaceVariant,
+                      ),
+                ),
+        ],
+      ),
       onTap: widget.onTap,
+      onLongPress: () => showTrackActionsSheet(context, widget.track),
     );
   }
 }

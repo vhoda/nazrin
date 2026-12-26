@@ -89,11 +89,11 @@ BEGIN
     BEGIN
         BLOCK "040904e4"
         BEGIN
-            VALUE "CompanyName", "com.vhoda" "\0"
+            VALUE "CompanyName", "cl.nazrin.vhoda" "\0"
             VALUE "FileDescription", "Nazrin" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
             VALUE "InternalName", "Nazrin" "\0"
-            VALUE "LegalCopyright", "Copyright (C) 2026 com.vhoda. All rights reserved." "\0"
+            VALUE "LegalCopyright", "Copyright (C) 2026 cl.nazrin.vhoda. All rights reserved." "\0"
             VALUE "OriginalFilename", "Nazrin.exe" "\0"
             VALUE "ProductName", "Nazrin" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"

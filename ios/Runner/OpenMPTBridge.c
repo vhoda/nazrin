@@ -55,6 +55,21 @@ NAZRIN_EXPORT double nazrin_openmpt_module_set_position_seconds(
   return openmpt_module_set_position_seconds(mod, seconds);
 }
 
+NAZRIN_EXPORT int32_t nazrin_openmpt_module_get_current_order(
+    openmpt_module *mod) {
+  return openmpt_module_get_current_order(mod);
+}
+
+NAZRIN_EXPORT int32_t nazrin_openmpt_module_get_current_row(
+    openmpt_module *mod) {
+  return openmpt_module_get_current_row(mod);
+}
+
+NAZRIN_EXPORT double nazrin_openmpt_module_get_time_at_position(
+    openmpt_module *mod, int32_t order, int32_t row) {
+  return openmpt_module_get_time_at_position(mod, order, row);
+}
+
 NAZRIN_EXPORT int32_t nazrin_openmpt_module_get_num_channels(
     openmpt_module *mod) {
   return openmpt_module_get_num_channels(mod);

@@ -1,26 +1,31 @@
 import 'dart:typed_data';
 
-import 'package:intl/intl.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import '../l10n/app_strings.dart';
 import '../models/playback_event.dart';
+import '../models/saved_track.dart';
 import '../models/server_config.dart';
 import '../models/track_item.dart';
 import '../services/audio_extensions.dart';
 import '../services/cover_art_service.dart';
 import '../services/local_folder_picker.dart';
 import '../services/player_controller.dart';
+import '../services/saved_playback.dart';
 import '../state/app_state.dart';
 import '../theme/app_theme.dart';
 import '../widgets/add_library_sheet.dart';
+import '../widgets/add_to_playlist_sheet.dart';
 import '../widgets/app_page_route.dart';
 import '../widgets/cover_placeholder.dart';
 import '../widgets/inset_group.dart';
 import '../widgets/large_title.dart';
+import '../widgets/like_button.dart';
+import '../widgets/saved_track_cover.dart';
 import '../widgets/top_toast.dart';
 import 'browser_screen.dart';
+import 'playlist_detail_screen.dart';
 import 'server_editor_screen.dart';
 import 'shell_screen.dart';
 
@@ -43,6 +48,8 @@ class HomeScreen extends StatelessWidget {
         else ...[
           ContenedorLibrariesHeader(s: s),
           ContenedorServers(s: s, scheme: scheme, state: state),
+          ContenedorLiked(s: s),
+          ContenedorPlaylists(s: s),
           SliverToBoxAdapter(child: _SectionHeader(title: s.continueListening)),
           SliverToBoxAdapter(
             child: state.continueListening.isEmpty
@@ -289,6 +296,130 @@ class ContenedorEspacio extends StatelessWidget {
   }
 }
 
+class ContenedorLiked extends StatelessWidget {
+  const ContenedorLiked({super.key, required this.s});
+
+  final AppStrings s;
+
+  @override
+  Widget build(BuildContext context) {
+    final state = context.watch<AppState>();
+    return ContenedorBloque(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _SectionHeader(
+            title: s.liked,
+            onTrailing: () => ShellController.maybeOf(context)?.goToTab(2),
+          ),
+          if (state.liked.isEmpty)
+            InsetGroup(
+              children: [
+                InsetTile(
+                  title: s.noLikedYet,
+                  subtitle: s.noLikedHint,
+                  leading: const Icon(Icons.favorite_border_rounded),
+                  trailing: null,
+                  onTap: () => ShellController.maybeOf(context)?.goToTab(2),
+                ),
+              ],
+            )
+          else
+            SizedBox(
+              height: 214,
+              child: ListView.separated(
+                padding: const EdgeInsets.symmetric(horizontal: 16),
+                scrollDirection: Axis.horizontal,
+                itemCount: state.liked.take(12).length,
+                separatorBuilder: (_, _) => const SizedBox(width: 12),
+                itemBuilder: (context, index) {
+                  return _LikedCard(
+                    track: state.liked[index],
+                    unknownArtist: s.unknownArtist,
+                    onPlay: () => playSavedTracks(
+                      context,
+                      state.liked,
+                      startIndex: index,
+                    ),
+                  );
+                },
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class ContenedorPlaylists extends StatelessWidget {
+  const ContenedorPlaylists({super.key, required this.s});
+
+  final AppStrings s;
+
+  @override
+  Widget build(BuildContext context) {
+    final state = context.watch<AppState>();
+    final scheme = Theme.of(context).colorScheme;
+    return ContenedorBloque(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _SectionHeader(
+            title: s.playlists,
+            onTrailing: () => ShellController.maybeOf(context)?.goToTab(3),
+          ),
+          InsetGroup(
+            children: state.playlists.isEmpty
+                ? [
+                    InsetTile(
+                      title: s.noPlaylistsYet,
+                      subtitle: s.noPlaylistsHint,
+                      leading: const Icon(Icons.queue_music_rounded),
+                      trailing: null,
+                      onTap: () =>
+                          ShellController.maybeOf(context)?.goToTab(3),
+                    ),
+                  ]
+                : [
+                    for (final playlist in state.playlists.take(6))
+                      InsetTile(
+                        title: playlist.name,
+                        subtitle: s.playlistTrackCount(playlist.trackCount),
+                        leading: CircleAvatar(
+                          backgroundColor: scheme.primaryContainer,
+                          child: Icon(
+                            Icons.queue_music_rounded,
+                            color: scheme.onPrimaryContainer,
+                          ),
+                        ),
+                        onTap: () {
+                          Navigator.of(context).push(
+                            appPageRoute(
+                              builder: (_) =>
+                                  PlaylistDetailScreen(playlist: playlist),
+                            ),
+                          );
+                        },
+                      ),
+                  ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class ContenedorBloque extends StatelessWidget {
+  const ContenedorBloque({super.key, required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    return SliverToBoxAdapter(child: child);
+  }
+}
+
 class ContenedorRecientes extends StatelessWidget {
   const ContenedorRecientes({super.key, required this.s});
 
@@ -297,7 +428,6 @@ class ContenedorRecientes extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final state = context.watch<AppState>();
-    final locale = Localizations.localeOf(context).toString();
     return SliverToBoxAdapter(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -320,11 +450,14 @@ class ContenedorRecientes extends StatelessWidget {
                         subtitle:
                             '${event.artist ?? s.unknownArtist} · ${_formatDuration(event.listenedMs)}',
                         leading: _HistoryCoverThumb(event: event),
-                        trailing: Text(
-                          DateFormat.MMMd(locale).format(event.playedAt),
-                          style: Theme.of(context).textTheme.labelSmall,
+                        trailing: LikeButton(
+                          track: state.trackFromEvent(event),
                         ),
                         onTap: () => HomeScreen.playEvent(context, event),
+                        onLongPress: () => showTrackActionsSheet(
+                          context,
+                          state.trackFromEvent(event),
+                        ),
                       ),
                   ],
           ),
@@ -472,6 +605,82 @@ class _HistoryCoverThumbState extends State<_HistoryCoverThumb> {
   }
 }
 
+class _LikedCard extends StatelessWidget {
+  const _LikedCard({
+    required this.track,
+    required this.unknownArtist,
+    required this.onPlay,
+  });
+
+  final SavedTrack track;
+  final String unknownArtist;
+  final VoidCallback onPlay;
+
+  @override
+  Widget build(BuildContext context) {
+    const coverSize = 148.0;
+    final scheme = Theme.of(context).colorScheme;
+    final resolved =
+        context.read<AppState>().resolveSavedTrack(track) ?? track.toTrackItem();
+    return SizedBox(
+      width: coverSize,
+      child: Material(
+        color: Colors.transparent,
+        child: InkWell(
+          borderRadius: BorderRadius.circular(18),
+          onTap: onPlay,
+          onLongPress: () => showTrackActionsSheet(context, resolved),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Stack(
+                children: [
+                  SavedTrackCover(
+                    track: track,
+                    size: coverSize,
+                    borderRadius: 18,
+                  ),
+                  Positioned(
+                    right: 4,
+                    bottom: 4,
+                    child: Material(
+                      color: Colors.black.withValues(alpha: 0.45),
+                      shape: const CircleBorder(),
+                      child: LikeButton(
+                        track: resolved,
+                        size: 18,
+                        padding: const EdgeInsets.all(6),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Text(
+                track.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.titleSmall
+                    ?.copyWith(fontWeight: FontWeight.w700),
+              ),
+              Text(
+                (track.artist == null || track.artist!.trim().isEmpty)
+                    ? unknownArtist
+                    : track.artist!,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                      color: scheme.onSurfaceVariant,
+                    ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class _ContinueCard extends StatefulWidget {
   const _ContinueCard({required this.event, required this.unknownArtist});
 
@@ -537,18 +746,42 @@ class _ContinueCardState extends State<_ContinueCard> {
         child: InkWell(
           borderRadius: BorderRadius.circular(18),
           onTap: () => HomeScreen.playEvent(context, widget.event),
+          onLongPress: () {
+            final track =
+                context.read<AppState>().trackFromEvent(widget.event);
+            showTrackActionsSheet(context, track);
+          },
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              CoverArtView(
-                bytes: _bytes,
-                url: _url,
-                size: coverSize,
-                borderRadius: 18,
-                fallbackColor: AppTheme.missingCover,
-                formatBadge: _loaded && !hasArt
-                    ? '.${extensionOf(widget.event.trackPath)}'
-                    : null,
+              Stack(
+                children: [
+                  CoverArtView(
+                    bytes: _bytes,
+                    url: _url,
+                    size: coverSize,
+                    borderRadius: 18,
+                    fallbackColor: AppTheme.missingCover,
+                    formatBadge: _loaded && !hasArt
+                        ? '.${extensionOf(widget.event.trackPath)}'
+                        : null,
+                  ),
+                  Positioned(
+                    right: 4,
+                    bottom: 4,
+                    child: Material(
+                      color: Colors.black.withValues(alpha: 0.45),
+                      shape: const CircleBorder(),
+                      child: LikeButton(
+                        track: context
+                            .read<AppState>()
+                            .trackFromEvent(widget.event),
+                        size: 18,
+                        padding: const EdgeInsets.all(6),
+                      ),
+                    ),
+                  ),
+                ],
               ),
               const SizedBox(height: 8),
               Text(

@@ -266,4 +266,46 @@ class AppStrings {
   String get localNetworkUsage => _es
       ? 'Nazrin necesita la red local para conectar a tus servidores SMB y FTP.'
       : 'Nazrin needs local network access to reach your SMB and FTP servers.';
+  String get liked => _es ? 'Me gusta' : 'Liked';
+  String get likedSongs => _es ? 'Canciones que te gustan' : 'Liked songs';
+  String get like => _es ? 'Me gusta' : 'Like';
+  String get unlike => _es ? 'Quitar me gusta' : 'Unlike';
+  String get noLikedYet =>
+      _es ? 'Todavía no hay me gusta' : 'No liked songs yet';
+  String get noLikedHint => _es
+      ? 'Tocá el corazón en cualquier canción. Se guarda solo en este dispositivo.'
+      : 'Tap the heart on any song. It stays only on this device.';
+  String get playlists => _es ? 'Playlists' : 'Playlists';
+  String get newPlaylist => _es ? 'Nueva playlist' : 'New playlist';
+  String get playlistName => _es ? 'Nombre de la playlist' : 'Playlist name';
+  String get renamePlaylist => _es ? 'Renombrar playlist' : 'Rename playlist';
+  String get deletePlaylist => _es ? 'Eliminar playlist' : 'Delete playlist';
+  String get addToPlaylist => _es ? 'Agregar a playlist' : 'Add to playlist';
+  String get removeFromPlaylist =>
+      _es ? 'Quitar de la playlist' : 'Remove from playlist';
+  String get noPlaylistsYet =>
+      _es ? 'Todavía no hay playlists' : 'No playlists yet';
+  String get noPlaylistsHint => _es
+      ? 'Creá una lista. El nombre y las pistas se guardan solo en este teléfono.'
+      : 'Create a list. The name and tracks stay only on this phone.';
+  String get emptyPlaylist =>
+      _es ? 'Esta playlist está vacía' : 'This playlist is empty';
+  String get emptyPlaylistHint => _es
+      ? 'Mantené pulsada una canción o usá Agregar a playlist.'
+      : 'Long-press a song or use Add to playlist.';
+  String get playlistCreated => _es ? 'Playlist creada' : 'Playlist created';
+  String get addedToPlaylist =>
+      _es ? 'Agregada a la playlist' : 'Added to playlist';
+  String get alreadyInPlaylist =>
+      _es ? 'Ya está en esa playlist' : 'Already in that playlist';
+  String get playlistRenamed =>
+      _es ? 'Playlist renombrada' : 'Playlist renamed';
+  String get playlistDeleted =>
+      _es ? 'Playlist eliminada' : 'Playlist deleted';
+  String get create => _es ? 'Crear' : 'Create';
+  String get trackActions => _es ? 'Canción' : 'Song';
+  String get localOnlyHint => _es
+      ? 'Solo en este dispositivo'
+      : 'Only on this device';
+  String playlistTrackCount(int count) => trackCount(count);
 }

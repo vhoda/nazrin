@@ -4,7 +4,6 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
-import 'package:uuid/uuid.dart';
 
 import '../l10n/app_strings.dart';
 import '../models/remote_entry.dart';
@@ -22,7 +21,9 @@ import '../widgets/alphabet_index_bar.dart';
 import '../widgets/app_page_route.dart';
 import '../widgets/cover_placeholder.dart';
 import '../widgets/folder_cover_leading.dart';
+import '../widgets/add_to_playlist_sheet.dart';
 import '../widgets/inset_group.dart';
+import '../widgets/like_button.dart';
 import '../widgets/play_all_mode_sheet.dart';
 import '../widgets/top_toast.dart';
 
@@ -43,7 +44,6 @@ class BrowserScreen extends StatefulWidget {
 }
 
 class _BrowserScreenState extends State<BrowserScreen> {
-  final _uuid = const Uuid();
   final _scroll = ScrollController();
 
   List<String> _shares = [];
@@ -295,37 +295,39 @@ class _BrowserScreenState extends State<BrowserScreen> {
     );
   }
 
-  List<TrackItem> _tracksInFolder() {
-    final audios = _entries.where((e) => e.isAudio).toList();
+  TrackItem _trackFromEntry(RemoteEntry audio) {
     final folderLabel =
         fileNameOf(widget.path).isEmpty ? null : fileNameOf(widget.path);
+    final parsed = parseTrackName(audio.name);
+    final apiTitle = audio.title?.trim();
+    final apiArtist = audio.artist?.trim();
+    final apiAlbum = audio.album?.trim();
+    return TrackItem(
+      id: '${widget.server.id}:${audio.path}',
+      serverId: widget.server.id,
+      protocol: widget.server.protocol,
+      title: (apiTitle != null && apiTitle.isNotEmpty)
+          ? apiTitle
+          : parsed.title,
+      path: audio.path,
+      artist: needsWavTranscode(audio.name)
+          ? null
+          : ((apiArtist != null && apiArtist.isNotEmpty)
+              ? apiArtist
+              : parsed.artist),
+      share: _share,
+      album: (apiAlbum != null && apiAlbum.isNotEmpty)
+          ? apiAlbum
+          : folderLabel,
+      coverUrl: audio.coverUrl,
+    );
+  }
+
+  List<TrackItem> _tracksInFolder() {
+    final audios = _entries.where((e) => e.isAudio).toList();
     final tracks = <TrackItem>[];
     for (final audio in audios) {
-      final parsed = parseTrackName(audio.name);
-      final apiTitle = audio.title?.trim();
-      final apiArtist = audio.artist?.trim();
-      final apiAlbum = audio.album?.trim();
-      tracks.add(
-        TrackItem(
-          id: _uuid.v4(),
-          serverId: widget.server.id,
-          protocol: widget.server.protocol,
-          title: (apiTitle != null && apiTitle.isNotEmpty)
-              ? apiTitle
-              : parsed.title,
-          path: audio.path,
-          artist: needsWavTranscode(audio.name)
-              ? null
-              : ((apiArtist != null && apiArtist.isNotEmpty)
-                  ? apiArtist
-                  : parsed.artist),
-          share: _share,
-          album: (apiAlbum != null && apiAlbum.isNotEmpty)
-              ? apiAlbum
-              : folderLabel,
-          coverUrl: audio.coverUrl,
-        ),
-      );
+      tracks.add(_trackFromEntry(audio));
     }
     return tracks;
   }
@@ -679,6 +681,9 @@ class _BrowserScreenState extends State<BrowserScreen> {
                                         ? '.${extensionOf(entry.name)}'
                                         : null,
                                   ),
+                            trailing: entry.isAudio
+                                ? LikeButton(track: _trackFromEntry(entry))
+                                : const Icon(Icons.chevron_right_rounded),
                             onTap: () {
                               if (entry.isDirectory) {
                                 _openDirectory(entry);
@@ -686,6 +691,12 @@ class _BrowserScreenState extends State<BrowserScreen> {
                                 _playFrom(entry);
                               }
                             },
+                            onLongPress: entry.isAudio
+                                ? () => showTrackActionsSheet(
+                                      context,
+                                      _trackFromEntry(entry),
+                                    )
+                                : null,
                           ),
                       ],
                     ),

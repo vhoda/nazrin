@@ -45,6 +45,7 @@ class InsetTile extends StatelessWidget {
     this.leading,
     this.trailing = const Icon(Icons.chevron_right_rounded),
     this.onTap,
+    this.onLongPress,
     this.titleColor,
     this.subtitleColor,
     this.tileColor,
@@ -55,6 +56,7 @@ class InsetTile extends StatelessWidget {
   final Widget? leading;
   final Widget? trailing;
   final VoidCallback? onTap;
+  final VoidCallback? onLongPress;
   final Color? titleColor;
   final Color? subtitleColor;
   final Color? tileColor;
@@ -63,6 +65,7 @@ class InsetTile extends StatelessWidget {
   Widget build(BuildContext context) {
     return ListTile(
       onTap: onTap,
+      onLongPress: onLongPress,
       leading: leading,
       tileColor: tileColor,
       title: Text(

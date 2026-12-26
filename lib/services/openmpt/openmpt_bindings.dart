@@ -83,6 +83,9 @@ class OpenmptBindings {
   late final double Function(Pointer<Void> mod) getPositionSeconds;
   late final double Function(Pointer<Void> mod, double seconds)
       setPositionSeconds;
+  int Function(Pointer<Void> mod)? getCurrentOrder;
+  int Function(Pointer<Void> mod)? getCurrentRow;
+  double Function(Pointer<Void> mod, int order, int row)? getTimeAtPosition;
   late final int Function(
     Pointer<Void> mod,
     int sampleRate,
@@ -199,6 +202,26 @@ class OpenmptBindings {
         'nazrin_openmpt_module_set_position_seconds',
         'openmpt_module_set_position_seconds',
       ),
+    );
+
+    getCurrentOrder = _tryBind(
+      'nazrin_openmpt_module_get_current_order',
+      'openmpt_module_get_current_order',
+      (name) => _lib.lookupFunction<Int32 Function(Pointer<Void>),
+          int Function(Pointer<Void>)>(name),
+    );
+    getCurrentRow = _tryBind(
+      'nazrin_openmpt_module_get_current_row',
+      'openmpt_module_get_current_row',
+      (name) => _lib.lookupFunction<Int32 Function(Pointer<Void>),
+          int Function(Pointer<Void>)>(name),
+    );
+    getTimeAtPosition = _tryBind(
+      'nazrin_openmpt_module_get_time_at_position',
+      'openmpt_module_get_time_at_position',
+      (name) => _lib.lookupFunction<
+          Double Function(Pointer<Void>, Int32, Int32),
+          double Function(Pointer<Void>, int, int)>(name),
     );
 
     readInterleavedFloatStereo = _lib.lookupFunction<

@@ -7,11 +7,14 @@ import 'package:mpv_audio_kit/mpv_audio_kit.dart';
 import 'package:provider/provider.dart';
 
 import '../l10n/app_strings.dart';
+import '../models/track_item.dart';
 import '../services/instagram_story_share.dart';
 import '../services/player_controller.dart';
 import '../theme/app_theme.dart';
+import '../widgets/add_to_playlist_sheet.dart';
 import '../widgets/app_page_route.dart';
 import '../widgets/cover_placeholder.dart';
+import '../widgets/like_button.dart';
 import '../widgets/meta_placeholder.dart';
 import '../widgets/odometer_marquee.dart';
 import '../widgets/oscilloscope_view.dart';
@@ -100,6 +103,20 @@ class NowPlayingScreen extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                if (player.footerTrack != null)
+                  _ViewOption(
+                    title: s.addToPlaylist,
+                    subtitle: s.localOnlyHint,
+                    icon: Icons.playlist_add_rounded,
+                    selected: false,
+                    onTap: () {
+                      Navigator.pop(ctx);
+                      final track = player.footerTrack;
+                      if (track != null) {
+                        showAddToPlaylistSheet(context, track);
+                      }
+                    },
+                  ),
                 if (InstagramStoryShare.isSupported)
                   _ViewOption(
                     title: s.shareToStories,
@@ -261,6 +278,9 @@ class NowPlayingScreen extends StatelessWidget {
       }
       return p.displayDetails;
     });
+    final currentTrack = context.select(
+      (PlayerController p) => p.current ?? p.lastPlayed,
+    );
 
     return GestureDetector(
       onVerticalDragEnd: (details) {
@@ -355,6 +375,7 @@ class NowPlayingScreen extends StatelessWidget {
                               album: album,
                               showAlbumPlaceholder: showAlbumPlaceholder,
                               scheme: scheme,
+                              track: currentTrack,
                               large: true,
                             ),
                             const SizedBox(height: 28),
@@ -417,6 +438,7 @@ class NowPlayingScreen extends StatelessWidget {
                       album: album,
                       showAlbumPlaceholder: showAlbumPlaceholder,
                       scheme: scheme,
+                      track: currentTrack,
                     ),
                     const SizedBox(height: 10),
                     _ControlsBlock(
@@ -515,6 +537,7 @@ class _MetaBlock extends StatelessWidget {
     required this.album,
     required this.showAlbumPlaceholder,
     required this.scheme,
+    this.track,
     this.large = false,
   });
 
@@ -527,6 +550,7 @@ class _MetaBlock extends StatelessWidget {
   final String album;
   final bool showAlbumPlaceholder;
   final ColorScheme scheme;
+  final TrackItem? track;
   final bool large;
 
   @override
@@ -555,15 +579,27 @@ class _MetaBlock extends StatelessWidget {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        if (settling && titleRaw.isEmpty)
-          MetaPlaceholder(widthFactor: 0.62, height: large ? 28 : 22)
-        else
-          OdometerMarquee(
-            text: title,
-            textAlign: TextAlign.start,
-            height: large ? 34 : 26,
-            style: titleStyle,
-          ),
+        Row(
+          children: [
+            Expanded(
+              child: settling && titleRaw.isEmpty
+                  ? MetaPlaceholder(widthFactor: 0.62, height: large ? 28 : 22)
+                  : OdometerMarquee(
+                      text: title,
+                      textAlign: TextAlign.start,
+                      height: large ? 34 : 26,
+                      style: titleStyle,
+                    ),
+            ),
+            if (track != null) ...[
+              LikeButton(track: track!, size: large ? 26 : 22),
+              PlaylistAddButton(
+                size: large ? 26 : 22,
+                onPressed: () => showAddToPlaylistSheet(context, track!),
+              ),
+            ],
+          ],
+        ),
         SizedBox(height: large ? 10 : 6),
         if (showArtistPlaceholder)
           MetaPlaceholder(widthFactor: 0.42, height: large ? 20 : 16)

@@ -20,6 +20,7 @@ UI texts follow the device language: **Spanish** or **English**.
 - Local folders (iOS uses security-scoped bookmarks).
 - Album folder covers (`cover` / `folder` / `front`), album header with total duration, and **Play all** / **Play everything** (album 1 → 2 → 3…).
 - Local history: recent plays and *Continue listening*.
+- Liked songs and playlists stored only on the device (small SQLite rows, no audio copies). Heart on every track; extra Home sections and navbar tabs.
 
 ### Share to Instagram Stories (iOS)
 
@@ -63,7 +64,7 @@ pwsh ios/OpenMPT/build_libopenmpt.ps1
 
 # 2. Unsigned IPA
 xcross flutter build --release --ipa
-# -> build/xcross-ios/iosplayer.ipa
+# -> build/xcross-ios/nazrin.ipa
 ```
 
 Notes:

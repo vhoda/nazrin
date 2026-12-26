@@ -61,6 +61,8 @@ class PlayerController extends ChangeNotifier {
   bool _deviceUpserted = false;
   Timer? _sessionPersist;
   Timer? _openmptUiTick;
+  DateTime? _audibleTickAt;
+  Duration _audibleShown = Duration.zero;
   /// Keeps neighbor stream heads warm while a track is playing.
   Timer? _bufferWindowTick;
   int _bufferWindowGen = 0;
@@ -208,6 +210,7 @@ class PlayerController extends ChangeNotifier {
 
   Future<void> _stopLiveModule({bool abort = true}) async {
     _stopOpenmptUiTick();
+    _resetAudibleClock(Duration.zero);
     final live = _liveModule;
     final openmpt = _openmpt;
     _liveModule = null;
@@ -234,23 +237,45 @@ class PlayerController extends ChangeNotifier {
     _openmptUiTick?.cancel();
     // ~4 Hz scrubber — positionListenable only (no full ChangeNotifier rebuild).
     _openmptUiTick = Timer.periodic(const Duration(milliseconds: 250), (_) {
+      if (_liveSeeking) return;
       final eng = _openmpt;
-      if (eng == null || _liveSeeking) return;
+      final live = _liveModule;
+      if (eng == null && live == null) return;
       var durationDirty = false;
-      if (eng.duration > Duration.zero &&
-          (_moduleDuration == null ||
-              _moduleDuration == Duration.zero ||
-              eng.duration > _moduleDuration!)) {
-        duration = eng.duration;
-        _moduleDuration = eng.duration;
-        durationDirty = true;
+      Duration next;
+      if (eng != null) {
+        if (eng.duration > Duration.zero &&
+            (_moduleDuration == null ||
+                _moduleDuration == Duration.zero ||
+                eng.duration > _moduleDuration!)) {
+          duration = eng.duration;
+          _moduleDuration = eng.duration;
+          durationDirty = true;
+        }
+        next = eng.audiblePosition(_stabilizeAudible(_mpvAudibleClock()));
+      } else {
+        final mpvPos = _stabilizeAudible(_mpvAudibleClock());
+        final raw = live!.seekOffset + mpvPos;
+        final cap = _moduleDuration;
+        if (cap != null &&
+            cap > Duration.zero &&
+            live.songLoop &&
+            raw > cap) {
+          next = Duration(
+            milliseconds: raw.inMilliseconds % cap.inMilliseconds,
+          );
+        } else {
+          next = raw;
+        }
       }
-      final next = eng.position;
+      // Keep the estimated length. A looping module jumps backward; growing
+      // duration to the sample clock left the thumb glued to the end.
+      final jumpedBack = next + const Duration(milliseconds: 400) < position;
       if (next != position) {
         _setPosition(next);
         _scheduleSessionPersist();
       }
-      if (next > duration) {
+      if (!jumpedBack && next > duration) {
         duration = next + const Duration(milliseconds: 500);
         _moduleDuration = duration;
         durationDirty = true;
@@ -260,6 +285,51 @@ class PlayerController extends ChangeNotifier {
       }
       if (durationDirty) notifyListeners();
     });
+  }
+
+  Duration _mpvAudibleClock() {
+    final playback = _player?.state.playback;
+    if (playback == null) return Duration.zero;
+    final pts = playback.audioPts;
+    if (pts > Duration.zero) return pts;
+    final pos = playback.position;
+    return pos < Duration.zero ? Duration.zero : pos;
+  }
+
+  void _resetAudibleClock(Duration at) {
+    _audibleShown = at < Duration.zero ? Duration.zero : at;
+    _audibleTickAt = DateTime.now();
+  }
+
+  /// mpv can report the PCM cache fill (15–30 s) instead of the speakers.
+  /// Real playback cannot jump that far in one tick; wall time can.
+  Duration _stabilizeAudible(Duration reported) {
+    final now = DateTime.now();
+    final lastAt = _audibleTickAt;
+    _audibleTickAt = now;
+    final sample = reported < Duration.zero ? Duration.zero : reported;
+    if (!playing) {
+      return _audibleShown;
+    }
+    if (lastAt == null) {
+      _audibleShown =
+          sample > const Duration(seconds: 2) ? Duration.zero : sample;
+      return _audibleShown;
+    }
+    final dt = now.difference(lastAt);
+    final jump = sample - _audibleShown;
+    if (jump < Duration.zero) {
+      _audibleShown = sample;
+      return sample;
+    }
+    final maxJump = dt + const Duration(milliseconds: 1200);
+    if (jump > maxJump && jump > const Duration(seconds: 2)) {
+      final advanced = _audibleShown + (dt.isNegative ? Duration.zero : dt);
+      _audibleShown = advanced;
+      return advanced;
+    }
+    _audibleShown = sample;
+    return sample;
   }
 
   void _setPosition(Duration next) {
@@ -272,6 +342,59 @@ class PlayerController extends ChangeNotifier {
   void _stopOpenmptUiTick() {
     _openmptUiTick?.cancel();
     _openmptUiTick = null;
+  }
+
+  bool _liveCacheActive = false;
+
+  /// PCM modules: keep mpv from reading 15–20 s ahead of the speakers.
+  Future<void> _useLiveModuleCache() async {
+    final player = _player;
+    if (player == null || _liveCacheActive) return;
+    _liveCacheActive = true;
+    try {
+      await player.setCache(
+        const CacheSettings(
+          mode: Cache.yes,
+          secs: Duration(seconds: 1),
+          onDisk: false,
+          pause: false,
+          pauseWait: Duration(milliseconds: 200),
+          pauseInitial: false,
+        ),
+      );
+      await player.setDemuxer(
+        const DemuxerSettings(
+          maxBytes: 1536 * 1024,
+          maxBackBytes: 128 * 1024,
+          readahead: Duration(milliseconds: 400),
+        ),
+      );
+    } catch (_) {}
+  }
+
+  Future<void> _useFileCache() async {
+    final player = _player;
+    if (player == null || !_liveCacheActive) return;
+    _liveCacheActive = false;
+    try {
+      await player.setCache(
+        const CacheSettings(
+          mode: Cache.yes,
+          secs: Duration(seconds: 20),
+          onDisk: false,
+          pause: true,
+          pauseWait: Duration(milliseconds: 400),
+          pauseInitial: false,
+        ),
+      );
+      await player.setDemuxer(
+        const DemuxerSettings(
+          maxBytes: 12 * 1024 * 1024,
+          maxBackBytes: 2 * 1024 * 1024,
+          readahead: Duration(seconds: 6),
+        ),
+      );
+    } catch (_) {}
   }
 
   TrackItem? get footerTrack => current ?? lastPlayed;
@@ -322,6 +445,11 @@ class PlayerController extends ChangeNotifier {
     _subs.addAll([
       _player!.stream.playWhenReady.listen((value) {
         playing = value;
+        if (!value) {
+          _audibleTickAt = DateTime.now();
+        } else if (_openmpt != null || _liveModule != null) {
+          _audibleTickAt = DateTime.now();
+        }
         _listenOnPlayingChanged(value);
         if (value) {
           _startBufferWindow();
@@ -344,23 +472,9 @@ class PlayerController extends ChangeNotifier {
         final live = _liveModule;
         final openmpt = _openmpt;
         Duration next;
-        if (openmpt != null || _isOpenmptTrack) {
-          // OpenMPT clock is driven by _openmptUiTick — skip mpv spam.
+        if (openmpt != null || live != null || _isOpenmptTrack) {
+          // Live PCM clock is driven by _openmptUiTick — skip mpv spam.
           return;
-        } else if (live != null) {
-          final offset = live.seekOffset;
-          final raw = offset + value;
-          final cap = _moduleDuration;
-          if (cap != null &&
-              cap > Duration.zero &&
-              live.songLoop &&
-              raw > cap) {
-            next = Duration(
-              milliseconds: raw.inMilliseconds % cap.inMilliseconds,
-            );
-          } else {
-            next = raw;
-          }
         } else {
           next = value;
         }
@@ -380,6 +494,10 @@ class PlayerController extends ChangeNotifier {
             unawaited(previous());
           case MediaSessionCommandStop():
             unawaited(stopAndClearQueue());
+          case MediaSessionCommandSeekTo(:final position):
+            if (isLiveModule) unawaited(seek(position));
+          case MediaSessionCommandSeekBy(:final offset):
+            if (isLiveModule) unawaited(seek(position + offset));
           default:
             break;
         }
@@ -793,6 +911,7 @@ class PlayerController extends ChangeNotifier {
       final track = queue[index];
       if (needsWavTranscode(track.path)) {
         // Live OpenMPT/GME → PCM into mpv (no WAV bake).
+        await _useLiveModuleCache();
         await _playLiveModule(
           track,
           play: play,
@@ -800,6 +919,7 @@ class PlayerController extends ChangeNotifier {
           gen: gen,
         );
       } else {
+        await _useFileCache();
         final currentMedia = await _mediaFor(track);
         if (_skipSuperseded(startIndex, gen)) return;
         await _player!.open(currentMedia, play: play);
@@ -959,6 +1079,7 @@ class PlayerController extends ChangeNotifier {
           );
         }
         _openmpt = eng;
+        _resetAudibleClock(Duration.zero);
         moduleChannelCount = eng.channelCount;
         // Scrubber must use OpenMPT's own duration clock (probe/FFmpeg
         // length often disagrees → thumb looks "stuck" mid-track).
@@ -993,7 +1114,11 @@ class PlayerController extends ChangeNotifier {
       );
       if (gen != _playGeneration) {
         await _stopLiveModule();
+        return;
       }
+      _resetAudibleClock(Duration.zero);
+      _setPosition(cappedStart);
+      _startOpenmptUiTick();
     } catch (error) {
       if (gen != _playGeneration) return;
       // Chip-only WAV bake fallback. Modules must not silently degrade.
@@ -1002,6 +1127,7 @@ class PlayerController extends ChangeNotifier {
       }
       final wav = await ModuleTranscoder.toWav(local);
       if (gen != _playGeneration) return;
+      await _useFileCache();
       await _player!.open(
         Media(Uri.file(wav.path).toString(), extras: extras),
         play: play,
@@ -1364,7 +1490,9 @@ class PlayerController extends ChangeNotifier {
       // OpenMPT: live seek — same clock as scrubber (no PCM rebuild).
       final openmpt = _openmpt;
       if (openmpt != null) {
-        openmpt.seekTo(target);
+        final mpvPos = _player?.state.playback.position ?? Duration.zero;
+        openmpt.seekTo(target, mpvPosition: mpvPos);
+        _resetAudibleClock(mpvPos);
         _setPosition(target);
         return;
       }
@@ -1397,7 +1525,9 @@ class PlayerController extends ChangeNotifier {
             _liveSeeking = false;
             return;
           }
+          _resetAudibleClock(Duration.zero);
           _setPosition(target);
+          _startOpenmptUiTick();
           switchingTrack = false;
           buffering = false;
           _liveSeeking = false;

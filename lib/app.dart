@@ -7,7 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 
 import 'l10n/app_strings.dart';
-import 'screens/shell_screen.dart';
+import 'screens/splash_screen.dart';
 import 'services/discord_rich_presence.dart';
 import 'services/player_controller.dart';
 import 'state/app_state.dart';
@@ -103,7 +103,7 @@ class _NazrinAppState extends State<NazrinApp> with WidgetsBindingObserver {
             GlobalMaterialLocalizations.delegate,
             GlobalWidgetsLocalizations.delegate,
           ],
-          home: const ShellScreen(),
+          home: const NazrinLaunch(),
         ),
       ),
     );

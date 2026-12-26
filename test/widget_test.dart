@@ -1,6 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:iosplayer/models/server_config.dart';
-import 'package:iosplayer/services/audio_extensions.dart';
+import 'package:nazrin/models/server_config.dart';
+import 'package:nazrin/services/audio_extensions.dart';
 
 void main() {
   test('detects audio, modules and covers', () {

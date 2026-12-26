@@ -19,6 +19,8 @@ import '../widgets/player_route.dart';
 import '../widgets/top_toast.dart';
 import 'browser_screen.dart';
 import 'home_screen.dart';
+import 'liked_screen.dart';
+import 'playlists_screen.dart';
 import 'servers_screen.dart';
 import 'settings_screen.dart';
 
@@ -65,6 +67,8 @@ class _ShellScreenState extends State<ShellScreen> with WidgetsBindingObserver {
   AppLifecycleState? _lastLifecycle;
   final _homeNavKey = GlobalKey<NavigatorState>();
   final _serversNavKey = GlobalKey<NavigatorState>();
+  final _likedNavKey = GlobalKey<NavigatorState>();
+  final _playlistsNavKey = GlobalKey<NavigatorState>();
 
   @override
   void initState() {
@@ -154,6 +158,8 @@ class _ShellScreenState extends State<ShellScreen> with WidgetsBindingObserver {
     final nav = switch (_index) {
       0 => _homeNavKey.currentState,
       1 => _serversNavKey.currentState,
+      2 => _likedNavKey.currentState,
+      3 => _playlistsNavKey.currentState,
       _ => null,
     };
     if (nav != null && nav.canPop()) {
@@ -164,7 +170,7 @@ class _ShellScreenState extends State<ShellScreen> with WidgetsBindingObserver {
   }
 
   void _goToTab(int tab) {
-    if (tab < 0 || tab > 2) return;
+    if (tab < 0 || tab > 4) return;
     setState(() => _index = tab);
   }
 
@@ -237,6 +243,8 @@ class _ShellScreenState extends State<ShellScreen> with WidgetsBindingObserver {
       final nav = switch (value) {
         0 => _homeNavKey.currentState,
         1 => _serversNavKey.currentState,
+        2 => _likedNavKey.currentState,
+        3 => _playlistsNavKey.currentState,
         _ => null,
       };
       nav?.popUntil((route) => route.isFirst);
@@ -279,6 +287,18 @@ class _ShellScreenState extends State<ShellScreen> with WidgetsBindingObserver {
           builder: (_) => const ServersScreen(),
         ),
       ),
+      Navigator(
+        key: _likedNavKey,
+        onGenerateRoute: (_) => appPageRoute(
+          builder: (_) => const LikedScreen(),
+        ),
+      ),
+      Navigator(
+        key: _playlistsNavKey,
+        onGenerateRoute: (_) => appPageRoute(
+          builder: (_) => const PlaylistsScreen(),
+        ),
+      ),
       const SettingsScreen(),
     ];
 
@@ -301,6 +321,16 @@ class _ShellScreenState extends State<ShellScreen> with WidgetsBindingObserver {
                 icon: const Icon(Icons.library_music_outlined),
                 selectedIcon: const Icon(Icons.library_music_rounded),
                 label: s.libraries,
+              ),
+              NavigationDestination(
+                icon: const Icon(Icons.favorite_border_rounded),
+                selectedIcon: const Icon(Icons.favorite_rounded),
+                label: s.liked,
+              ),
+              NavigationDestination(
+                icon: const Icon(Icons.queue_music_outlined),
+                selectedIcon: const Icon(Icons.queue_music_rounded),
+                label: s.playlists,
               ),
               NavigationDestination(
                 icon: const Icon(Icons.tune_outlined),
@@ -426,6 +456,18 @@ class _WindowsSidebar extends StatelessWidget {
                 selected: selectedIndex == 1,
                 onTap: () => onSelectTab(1),
               ),
+              _SideItem(
+                icon: Icons.favorite_rounded,
+                label: s.liked,
+                selected: selectedIndex == 2,
+                onTap: () => onSelectTab(2),
+              ),
+              _SideItem(
+                icon: Icons.queue_music_rounded,
+                label: s.playlists,
+                selected: selectedIndex == 3,
+                onTap: () => onSelectTab(3),
+              ),
               Padding(
                 padding: const EdgeInsets.fromLTRB(20, 16, 16, 6),
                 child: Text(
@@ -471,8 +513,8 @@ class _WindowsSidebar extends StatelessWidget {
               _SideItem(
                 icon: Icons.tune_rounded,
                 label: s.settings,
-                selected: selectedIndex == 2,
-                onTap: () => onSelectTab(2),
+                selected: selectedIndex == 4,
+                onTap: () => onSelectTab(4),
               ),
               const SizedBox(height: 8),
             ],

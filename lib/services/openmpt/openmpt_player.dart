@@ -35,7 +35,11 @@ class OpenmptEngine {
   Duration get seekOffset => _s.seekOffset;
   set seekOffset(Duration v) => _s.seekOffset = v;
 
-  /// OpenMPT playhead (same clock as [duration] / seek).
+  /// Audible playhead: mpv playback time mapped onto the module clock.
+  Duration audiblePosition(Duration mpvPosition) =>
+      _s.audiblePosition(mpvPosition);
+
+  /// OpenMPT render head. Ahead of the speakers by the PCM cache.
   Duration get position => _s.position;
   bool get songLoop => _s.songLoop;
   set songLoop(bool v) => _s.setSongLoop(v);
@@ -70,7 +74,8 @@ class OpenmptEngine {
   void toggleMute(int channel) => _s.toggleMute(channel);
 
   /// Seek inside the live module without rebuilding the PCM pipeline.
-  void seekTo(Duration target) => _s.seekTo(target);
+  void seekTo(Duration target, {Duration mpvPosition = Duration.zero}) =>
+      _s.seekTo(target, mpvPosition: mpvPosition);
 
   Future<void> stop({bool abortPlayback = true}) =>
       _s.stop(abortPlayback: abortPlayback);
@@ -108,8 +113,18 @@ class _Session {
   final List<bool> _muted;
 
   bool _stopped = false;
-  /// Sample-accurate playhead (get_position_seconds lies with restart/loop).
+  /// Fallback sample clock if order/row timing is unavailable.
   int _clockSamples = 0;
+  /// Samples pushed into the PCM stream since it opened.
+  int _writtenSamples = 0;
+  int _cachedOrder = -1;
+  int _cachedRow = -1;
+  Duration? _cachedOrderRowTime;
+  Duration _moduleAnchor = Duration.zero;
+  Duration _mpvAnchor = Duration.zero;
+  Duration? _lastWriteTime;
+  int? _pendingLoopSample;
+  Duration _pendingLoopRestart = Duration.zero;
   ModuleChannelScopes? latestScopes;
   final _scopeCtrl = StreamController<ModuleChannelScopes>.broadcast();
 
@@ -117,22 +132,77 @@ class _Session {
   List<bool> get mutedChannels => List.unmodifiable(_muted);
   bool get supportsMute => _modExt != null && _modExt != nullptr && _b.hasMute;
 
-  Duration get position {
-    // Sample clock of rendered PCM (write head). get_position_seconds jumps
-    // and freezes on many modules (~8s); do not use it for the scrubber.
+  Duration get position => _writePosition();
+
+  /// What the speakers are playing. The render head runs ahead by the
+  /// mpv PCM cache (often 15–20 s), so the scrubber must not use it raw.
+  Duration audiblePosition(Duration mpvPosition) {
+    final played = mpvPosition < Duration.zero ? Duration.zero : mpvPosition;
+    final rate = format.sampleRate;
+    final pending = _pendingLoopSample;
+    if (pending != null && rate > 0) {
+      final playedSamples =
+          (played.inMicroseconds * rate / Duration.microsecondsPerSecond)
+              .round();
+      if (playedSamples >= pending) {
+        _moduleAnchor = _pendingLoopRestart;
+        _mpvAnchor = Duration(
+          microseconds:
+              (pending * Duration.microsecondsPerSecond / rate).round(),
+        );
+        _pendingLoopSample = null;
+      }
+    }
+    var delta = played - _mpvAnchor;
+    if (delta < Duration.zero) delta = Duration.zero;
+    final audible = _moduleAnchor + delta;
+    return audible < Duration.zero ? Duration.zero : audible;
+  }
+
+  Duration _writePosition() {
+    final tracked = _positionFromOrderRow();
+    if (tracked != null) return tracked;
     final rate = format.sampleRate;
     if (rate <= 0 || _clockSamples <= 0) return Duration.zero;
-    var ms = (_clockSamples * 1000) ~/ rate;
-    // Subtract PCM buffer write-ahead so the thumb tracks audible audio.
-    const latencyMs = 220;
-    ms = ms > latencyMs ? ms - latencyMs : 0;
-    if (_songLoop && duration > Duration.zero) {
-      final cap = duration.inMilliseconds;
-      if (cap > 0) ms = ms % cap;
+    return Duration(milliseconds: (_clockSamples * 1000) ~/ rate);
+  }
+
+  void _noteWriteHead() {
+    final write = _writePosition();
+    final prev = _lastWriteTime;
+    if (prev != null &&
+        write + const Duration(milliseconds: 800) < prev) {
+      _pendingLoopSample = _writtenSamples;
+      _pendingLoopRestart = write;
     }
-    // Never hard-cap to estimated duration — estimates are often short;
-    // the UI tick extends duration when position runs past it.
-    return Duration(milliseconds: ms);
+    _lastWriteTime = write;
+  }
+
+  Duration? _positionFromOrderRow() {
+    if (_stopped || _mod == nullptr) return null;
+    final orderFn = _b.getCurrentOrder;
+    final rowFn = _b.getCurrentRow;
+    final timeFn = _b.getTimeAtPosition;
+    if (orderFn == null || rowFn == null || timeFn == null) return null;
+    try {
+      final order = orderFn(_mod);
+      final row = rowFn(_mod);
+      if (order < 0 || row < 0) return null;
+      if (order == _cachedOrder &&
+          row == _cachedRow &&
+          _cachedOrderRowTime != null) {
+        return _cachedOrderRowTime;
+      }
+      final secs = timeFn(_mod, order, row);
+      if (!secs.isFinite || secs < 0) return null;
+      final tracked = Duration(milliseconds: (secs * 1000).round());
+      _cachedOrder = order;
+      _cachedRow = row;
+      _cachedOrderRowTime = tracked;
+      return tracked;
+    } catch (_) {
+      return null;
+    }
   }
 
   static Future<_Session?> start({
@@ -258,6 +328,9 @@ class _Session {
     final start = startAt < Duration.zero ? Duration.zero : startAt;
     session._clockSamples =
         ((start.inMilliseconds / 1000.0) * format.sampleRate).round();
+    session._moduleAnchor = start;
+    session._mpvAnchor = Duration.zero;
+    session._lastWriteTime = start;
     unawaited(session._pump());
     return session;
   }
@@ -277,7 +350,7 @@ class _Session {
     } catch (_) {}
   }
 
-  void seekTo(Duration target) {
+  void seekTo(Duration target, {Duration mpvPosition = Duration.zero}) {
     if (_stopped) return;
     final t = target < Duration.zero ? Duration.zero : target;
     final secs = t.inMilliseconds / 1000.0;
@@ -285,6 +358,13 @@ class _Session {
       _b.setPositionSeconds(_mod, secs);
       _clockSamples =
           ((t.inMilliseconds / 1000.0) * format.sampleRate).round();
+      _cachedOrder = -1;
+      _cachedRow = -1;
+      _cachedOrderRowTime = null;
+      _moduleAnchor = t;
+      _mpvAnchor = mpvPosition < Duration.zero ? Duration.zero : mpvPosition;
+      _pendingLoopSample = null;
+      _lastWriteTime = t;
     } catch (_) {}
   }
 
@@ -352,6 +432,8 @@ class _Session {
         }
 
         _clockSamples += n;
+        _writtenSamples += n;
+        _noteWriteHead();
 
         final outBytes = ByteData(n * 2 * 4);
         for (var i = 0; i < n * 2; i++) {
